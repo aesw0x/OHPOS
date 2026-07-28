@@ -117,16 +117,26 @@ fun BillingScreen(
         } 
     }
 
-    val animatedGst by animateFloatAsState(
-        targetValue = if (currentGstInclusive) {
-            (subtotal - (subtotal / (1 + currentGstRate / 100.0))).toFloat()
+    val targetGst = remember(currentGstInclusive, isGstEnabled, subtotal, currentGstRate) {
+        if (currentGstInclusive) {
+            val rawGst = subtotal - (subtotal / (1 + currentGstRate / 100.0))
+            val cgstRounded = Math.round(rawGst / 2.0).toFloat()
+            val sgstRounded = Math.round(rawGst / 2.0).toFloat()
+            cgstRounded + sgstRounded
         } else if (isGstEnabled) {
-            (subtotal * (currentGstRate / 100.0)).toFloat()
-        } else 0f,
+            val rawGst = subtotal * (currentGstRate / 100.0)
+            val cgstRounded = Math.round(rawGst / 2.0).toFloat()
+            val sgstRounded = Math.round(rawGst / 2.0).toFloat()
+            cgstRounded + sgstRounded
+        } else 0f
+    }
+
+    val animatedGst by animateFloatAsState(
+        targetValue = targetGst,
         animationSpec = spring(dampingRatio = 0.76f, stiffness = 180f),
         label = "gst"
     )
-    val animatedTotal = if (currentGstInclusive) subtotal.toFloat() else subtotal.toFloat() + animatedGst
+    val animatedTotal = if (currentGstInclusive) Math.round(subtotal.toDouble()).toFloat() else Math.round(subtotal.toDouble() + animatedGst.toDouble()).toFloat()
 
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
@@ -376,7 +386,7 @@ fun BillingScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "GST (${currentGstRate}%)",
+                                        text = "Total GST (${currentGstRate}%)",
                                         style = AppTheme.typography.bodyLarge,
                                         color = AppTheme.colors.textSecondary
                                     )
@@ -402,6 +412,42 @@ fun BillingScreen(
                                     style = AppTheme.typography.titleMedium,
                                     color = AppTheme.colors.textPrimary
                                 )
+                            }
+                            if (animatedGst > 0) {
+                                val halfRate = currentGstRate / 2.0
+                                val halfGst = animatedGst / 2.0
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "  └ CGST ($halfRate%)",
+                                        style = AppTheme.typography.bodyMedium,
+                                        color = AppTheme.colors.textSecondary
+                                    )
+                                    Text(
+                                        text = com.example.util.CurrencyFormatter.format(halfGst),
+                                        style = AppTheme.typography.bodyMedium,
+                                        color = AppTheme.colors.textPrimary
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "  └ SGST ($halfRate%)",
+                                        style = AppTheme.typography.bodyMedium,
+                                        color = AppTheme.colors.textSecondary
+                                    )
+                                    Text(
+                                        text = com.example.util.CurrencyFormatter.format(halfGst),
+                                        style = AppTheme.typography.bodyMedium,
+                                        color = AppTheme.colors.textPrimary
+                                    )
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

@@ -171,8 +171,12 @@ object PrinterManager {
                 val displayedBase = if (isInclusive) bill.totalAmount - bill.gstAmount else sumOfItems.toDouble()
                 
                 if (printGstBreakdown && bill.gstAmount > 0) {
+                    val halfRate = bill.gstRatePercent / 2.0
+                    val halfGst = bill.gstAmount / 2.0
                     footerText += "[L]${labelBase}[R]${CurrencyFormatter.format(displayedBase)}\n"
-                    footerText += "[L]GST (${bill.gstRatePercent}%)[R]${CurrencyFormatter.format(bill.gstAmount)}\n"
+                    footerText += "[L]CGST (${halfRate}%)[R]${CurrencyFormatter.format(halfGst)}\n"
+                    footerText += "[L]SGST (${halfRate}%)[R]${CurrencyFormatter.format(halfGst)}\n"
+                    footerText += "[L]Total GST[R]${CurrencyFormatter.format(bill.gstAmount)}\n"
                 }
                 if (printDiscount && 0.0 > 0) {
                     footerText += "[L]Discount[R]-${CurrencyFormatter.format(0.0)}\n"

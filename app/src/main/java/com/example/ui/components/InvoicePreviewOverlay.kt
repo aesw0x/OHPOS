@@ -392,14 +392,34 @@ fun InvoicePreviewOverlay(
                                 Text(text = CurrencyFormatter.formatNoDecimals(displayedBase), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
                             }
                             Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(text = "GST (${lastBill!!.bill.gstRatePercent}%)", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
-                                Text(text = CurrencyFormatter.formatNoDecimals(displayedGst), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                            if (lastBill!!.bill.gstAmount > 0) {
+                                val halfRate = lastBill!!.bill.gstRatePercent / 2.0
+                                val halfGst = displayedGst / 2.0
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(text = "CGST ($halfRate%)", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                                    Text(text = CurrencyFormatter.formatNoDecimals(halfGst), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                                }
+                                Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(text = "SGST ($halfRate%)", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                                    Text(text = CurrencyFormatter.formatNoDecimals(halfGst), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                                }
+                                Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(text = "Total GST", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                                    Text(text = CurrencyFormatter.formatNoDecimals(displayedGst), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                                }
+                                Spacer(modifier = Modifier.height(AppTheme.spacing.sm))
                             }
-                            Spacer(modifier = Modifier.height(AppTheme.spacing.sm))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween

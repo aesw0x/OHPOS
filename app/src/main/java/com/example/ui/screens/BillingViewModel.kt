@@ -183,11 +183,21 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
             val totalAmount: Double
             if (isInclusive) {
                 val taxableAmount = subtotal / (1 + appliedRate / 100.0)
-                gst = subtotal - taxableAmount
-                totalAmount = subtotal.toDouble()
+                val rawGst = subtotal - taxableAmount
+                val cgstRounded = Math.round(rawGst / 2.0).toDouble()
+                val sgstRounded = Math.round(rawGst / 2.0).toDouble()
+                gst = cgstRounded + sgstRounded
+                totalAmount = Math.round(subtotal.toDouble()).toDouble()
             } else {
-                gst = if (isGstEnabled) subtotal * (appliedRate / 100.0) else 0.0
-                totalAmount = subtotal + gst
+                if (isGstEnabled) {
+                    val rawGst = subtotal * (appliedRate / 100.0)
+                    val cgstRounded = Math.round(rawGst / 2.0).toDouble()
+                    val sgstRounded = Math.round(rawGst / 2.0).toDouble()
+                    gst = cgstRounded + sgstRounded
+                } else {
+                    gst = 0.0
+                }
+                totalAmount = Math.round(subtotal + gst).toDouble()
             }
             
             val totalItems = currentCart.sumOf { it.quantity }

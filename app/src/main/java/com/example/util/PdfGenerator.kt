@@ -407,13 +407,28 @@ object PdfGenerator {
         paint.textAlign = Paint.Align.LEFT
         
         if (printGstBreakdown && gstAmt > 0) {
+            val halfRate = billWithItems.bill.gstRatePercent / 2.0
+            val halfGst = gstAmt / 2.0
+
             canvas.drawText(labelBase, 50f, yPos, paint)
             paint.textAlign = Paint.Align.RIGHT
             canvas.drawText(CurrencyFormatter.formatNoDecimals(displayedBase), 545f, yPos, paint)
             yPos += 20f
             
             paint.textAlign = Paint.Align.LEFT
-            canvas.drawText("GST (${billWithItems.bill.gstRatePercent}%)", 50f, yPos, paint)
+            canvas.drawText("CGST ($halfRate%)", 50f, yPos, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(CurrencyFormatter.formatNoDecimals(halfGst), 545f, yPos, paint)
+            yPos += 20f
+
+            paint.textAlign = Paint.Align.LEFT
+            canvas.drawText("SGST ($halfRate%)", 50f, yPos, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(CurrencyFormatter.formatNoDecimals(halfGst), 545f, yPos, paint)
+            yPos += 20f
+
+            paint.textAlign = Paint.Align.LEFT
+            canvas.drawText("Total GST", 50f, yPos, paint)
             paint.textAlign = Paint.Align.RIGHT
             canvas.drawText(CurrencyFormatter.formatNoDecimals(gstAmt), 545f, yPos, paint)
             yPos += 20f
