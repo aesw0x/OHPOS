@@ -25,6 +25,7 @@ class PrinterPreferencesRepository(private val context: Context) {
     private val RES_GST = stringPreferencesKey("res_gst")
     private val INVOICE_FOOTER = stringPreferencesKey("invoice_footer")
     private val THANK_YOU_MSG = stringPreferencesKey("thank_you_msg")
+    private val QR_CODE_CONTENT = stringPreferencesKey("qr_code_content")
     
     // Receipt Layout Booleans
     private val PRINT_DATE = booleanPreferencesKey("print_date")
@@ -52,6 +53,7 @@ class PrinterPreferencesRepository(private val context: Context) {
     val resGstFlow: Flow<String> = dataStore.data.map { it[RES_GST] ?: "" }
     val invoiceFooterFlow: Flow<String> = dataStore.data.map { it[INVOICE_FOOTER] ?: "" }
     val thankYouMsgFlow: Flow<String> = dataStore.data.map { it[THANK_YOU_MSG] ?: "Thank you for visiting!" }
+    val qrCodeContentFlow: Flow<String> = dataStore.data.map { it[QR_CODE_CONTENT] ?: "" }
 
     // Flows - Booleans
     val printDateFlow: Flow<Boolean> = dataStore.data.map { it[PRINT_DATE] ?: true }
@@ -79,6 +81,7 @@ class PrinterPreferencesRepository(private val context: Context) {
     suspend fun setResGst(v: String) { dataStore.edit { it[RES_GST] = v } }
     suspend fun setInvoiceFooter(v: String) { dataStore.edit { it[INVOICE_FOOTER] = v } }
     suspend fun setThankYouMsg(v: String) { dataStore.edit { it[THANK_YOU_MSG] = v } }
+    suspend fun setQrCodeContent(v: String) { dataStore.edit { it[QR_CODE_CONTENT] = v } }
 
     // Setters - Booleans
     suspend fun setPrintDate(v: Boolean) { dataStore.edit { it[PRINT_DATE] = v } }

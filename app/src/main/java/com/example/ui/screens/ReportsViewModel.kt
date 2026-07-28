@@ -291,7 +291,8 @@ class ReportsViewModel(application: Application) : AndroidViewModel(application)
                     prefRepo.printGstBreakdownFlow.first(),
                     prefRepo.printDiscountFlow.first(),
                     prefRepo.printCustomerNameFlow.first(),
-                    prefRepo.printCustomerPhoneFlow.first()
+                    prefRepo.printCustomerPhoneFlow.first(),
+                    prefRepo.qrCodeContentFlow.first()
                 )
                 billDao.updatePrintStatus(billWithItems.bill.id, if (success) "PRINTED" else "PRINT_FAILED")
                 

@@ -20,6 +20,8 @@ import java.util.Locale
 data class SimpleDeviceInfo(val name: String, val address: String)
 
 object PrinterManager {
+    private const val RECEIPT_CUT_FEED_MM = 10f
+
     @android.annotation.SuppressLint("MissingPermission")
     fun getPairedBluetoothPrinters(context: Context): List<SimpleDeviceInfo> {
         val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
@@ -59,7 +61,7 @@ object PrinterManager {
                 val dateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
                 val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
                 val date = Date(System.currentTimeMillis())
-                escPos.printFormattedText(
+                escPos.printFormattedTextAndCut(
                     "[C]" + "-".repeat(charsPerLine) + "\n" +
                     "[C]<u><font size='big'>OH POS</font></u>\n" +
                     "[C]Printer Test\n" +
@@ -69,7 +71,8 @@ object PrinterManager {
                     "[C]Date: ${dateFormat.format(date)}\n" +
                     "[C]Time: ${timeFormat.format(date)}\n" +
                     "[C]Paper Width: ${paperSize} mm\n" +
-                    "[C]" + "-".repeat(charsPerLine) + "\n\n\n\n"
+                    "[C]" + "-".repeat(charsPerLine) + "\n",
+                    RECEIPT_CUT_FEED_MM
                 )
                 escPos.disconnectPrinter()
                 true
@@ -116,7 +119,8 @@ object PrinterManager {
         printGstBreakdown: Boolean,
         printDiscount: Boolean,
         printCustomerName: Boolean,
-        printCustomerPhone: Boolean
+        printCustomerPhone: Boolean,
+        qrCodeContent: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         printMutex.withLock {
             try {
@@ -160,8 +164,15 @@ object PrinterManager {
                 }
                 
                 var footerText = ""
-                if (printGstBreakdown && 0.0 > 0) {
-                    footerText += "[L]GST Amount[R]${CurrencyFormatter.format(0.0)}\n"
+                
+                val sumOfItems = items.sumOf { it.price * it.quantity }
+                val isInclusive = (Math.abs(bill.totalAmount - sumOfItems) < 0.01 && bill.gstAmount > 0)
+                val labelBase = if (isInclusive) "Taxable Amount" else "Subtotal"
+                val displayedBase = if (isInclusive) bill.totalAmount - bill.gstAmount else sumOfItems.toDouble()
+                
+                if (printGstBreakdown && bill.gstAmount > 0) {
+                    footerText += "[L]${labelBase}[R]${CurrencyFormatter.format(displayedBase)}\n"
+                    footerText += "[L]GST (${bill.gstRatePercent}%)[R]${CurrencyFormatter.format(bill.gstAmount)}\n"
                 }
                 if (printDiscount && 0.0 > 0) {
                     footerText += "[L]Discount[R]-${CurrencyFormatter.format(0.0)}\n"
@@ -174,10 +185,11 @@ object PrinterManager {
                 if (invoiceFooter.isNotBlank()) finalMsg += "[C]${invoiceFooter}\n"
                 if (thankYouMsg.isNotBlank()) finalMsg += "[C]${thankYouMsg}\n"
                 if (printQr) {
-                    finalMsg += "[C]\n[C]<qrcode size='20'>https://example.com/invoice/${bill.id}</qrcode>\n"
+                    val qrData = if (qrCodeContent.isNotBlank()) qrCodeContent else "https://example.com/invoice/${bill.id}"
+                    finalMsg += "[C]\n[C]<qrcode size='20'>${qrData}</qrcode>\n"
                 }
                 
-                escPos.printFormattedText(
+                escPos.printFormattedTextAndCut(
                     headerText +
                     "[L]\n" +
                     metaText +
@@ -190,8 +202,8 @@ object PrinterManager {
                     "[L]<font size='tall'>Grand Total</font>[R]<font size='tall'>${CurrencyFormatter.format(bill.totalAmount)}</font>\n" +
                     "[C]" + "-".repeat(charsPerLine) + "\n" +
                     "[C]\n" +
-                    finalMsg +
-                    "[L]\n[L]\n[L]\n"
+                    finalMsg,
+                    RECEIPT_CUT_FEED_MM
                 )
                 escPos.disconnectPrinter()
                 true
@@ -226,15 +238,15 @@ object PrinterManager {
                     itemsText += "[L]\n"
                 }
                 
-                escPos.printFormattedText(
+                escPos.printFormattedTextAndCut(
                     "[C]<u><font size='big'>KITCHEN TICKET</font></u>\n" +
                     "[L]\n" +
                     "[L]Order: #${bill.id}[R]Time: ${timeFormat.format(date)}\n" +
                     "[L]Type: ${bill.orderMode}\n" +
                     "[C]" + "-".repeat(charsPerLine) + "\n" +
                     itemsText +
-                    "[C]" + "-".repeat(charsPerLine) + "\n" +
-                    "[L]\n[L]\n[L]\n"
+                    "[C]" + "-".repeat(charsPerLine) + "\n",
+                    RECEIPT_CUT_FEED_MM
                 )
                 escPos.disconnectPrinter()
                 true

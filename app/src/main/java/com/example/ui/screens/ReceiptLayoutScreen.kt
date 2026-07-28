@@ -38,6 +38,7 @@ fun ReceiptLayoutScreen(
     val resGst by prefRepo.resGstFlow.collectAsState(initial = "")
     val invoiceFooter by prefRepo.invoiceFooterFlow.collectAsState(initial = "")
     val thankYouMsg by prefRepo.thankYouMsgFlow.collectAsState(initial = "")
+    val qrCodeContent by prefRepo.qrCodeContentFlow.collectAsState(initial = "")
     
     val printDate by prefRepo.printDateFlow.collectAsState(initial = true)
     val printTime by prefRepo.printTimeFlow.collectAsState(initial = true)
@@ -144,6 +145,14 @@ fun ReceiptLayoutScreen(
                         label = "Thank You Message",
                         icon = Icons.Rounded.Favorite
                     )
+                    Spacer(modifier = Modifier.height(AppTheme.spacing.md))
+                    StatefulTextField(
+                        value = qrCodeContent,
+                        onValueChange = { scope.launch { prefRepo.setQrCodeContent(it) } },
+                        label = "QR Code Content",
+                        placeholder = "Enter website, UPI ID, Maps link or any text",
+                        icon = Icons.Rounded.QrCode
+                    )
                 }
             }
         }
@@ -170,6 +179,7 @@ private fun StatefulTextField(
     onValueChange: (String) -> Unit,
     label: String,
     icon: ImageVector,
+    placeholder: String = "",
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default
 ) {
     var localValue by remember { mutableStateOf(value) }
@@ -197,6 +207,7 @@ private fun StatefulTextField(
         value = localValue,
         onValueChange = { localValue = it },
         label = label,
+        placeholder = placeholder,
         icon = icon,
         keyboardOptions = keyboardOptions,
         modifier = Modifier.onFocusChanged { state ->

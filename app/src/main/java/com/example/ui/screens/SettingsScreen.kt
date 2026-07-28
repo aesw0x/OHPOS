@@ -18,6 +18,7 @@ import kotlinx.coroutines.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -110,6 +111,8 @@ fun SettingsScreen(
     val gstPrefRepo = remember { com.example.data.GstPreferencesRepository(context) }
     val restaurantGst by gstPrefRepo.restaurantGstPercent.collectAsState(initial = 5.0)
     val deliveryGst by gstPrefRepo.deliveryGstPercent.collectAsState(initial = 18.0)
+    val restaurantGstInclusive by gstPrefRepo.restaurantGstInclusive.collectAsState(initial = false)
+    val deliveryGstInclusive by gstPrefRepo.deliveryGstInclusive.collectAsState(initial = false)
     var showGstConfigDialog by remember { mutableStateOf(false) }
 
     // POST_NOTIFICATIONS permission launcher (Android 13+)
@@ -530,6 +533,8 @@ fun SettingsScreen(
         if (showGstConfigDialog) {
             var tempRestaurantGst by remember { mutableStateOf(restaurantGst.toString()) }
             var tempDeliveryGst by remember { mutableStateOf(deliveryGst.toString()) }
+            var tempRestaurantGstInclusive by remember { mutableStateOf(restaurantGstInclusive) }
+            var tempDeliveryGstInclusive by remember { mutableStateOf(deliveryGstInclusive) }
             
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = { showGstConfigDialog = false }
@@ -556,6 +561,16 @@ fun SettingsScreen(
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Switch(
+                                checked = tempRestaurantGstInclusive,
+                                onCheckedChange = { tempRestaurantGstInclusive = it },
+                                modifier = Modifier.scale(0.8f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Menu prices include GST (Restaurant)", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                        }
                         
                         Spacer(modifier = Modifier.height(AppTheme.spacing.md))
                         
@@ -568,6 +583,16 @@ fun SettingsScreen(
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Switch(
+                                checked = tempDeliveryGstInclusive,
+                                onCheckedChange = { tempDeliveryGstInclusive = it },
+                                modifier = Modifier.scale(0.8f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Menu prices include GST (Online)", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                        }
                         
                         Spacer(modifier = Modifier.height(AppTheme.spacing.lg))
                         Row(
@@ -585,6 +610,8 @@ fun SettingsScreen(
                                         val delGst = tempDeliveryGst.toDoubleOrNull() ?: 5.0
                                         gstPrefRepo.setRestaurantGstPercent(restGst)
                                         gstPrefRepo.setDeliveryGstPercent(delGst)
+                                        gstPrefRepo.setRestaurantGstInclusive(tempRestaurantGstInclusive)
+                                        gstPrefRepo.setDeliveryGstInclusive(tempDeliveryGstInclusive)
                                         showGstConfigDialog = false
                                         Toast.makeText(context, "GST rates updated", Toast.LENGTH_SHORT).show()
                                     }

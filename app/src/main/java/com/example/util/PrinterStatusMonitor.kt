@@ -40,34 +40,42 @@ object PrinterStatusMonitor {
     fun startMonitoring(context: Context, database: AppDatabase) {
         if (monitorJob != null) return
         monitorJob = scope.launch {
+            var pollJob: Job? = null
             database.printerDao().getAllPrinters().collect { printers ->
-                while (isActive) {
-                    val currentStatuses = _statuses.value.toMutableMap()
-                    
-                    for (printer in printers) {
-                        if (!currentStatuses.containsKey(printer.id)) {
-                            currentStatuses[printer.id] = PrinterStatus(PrinterState.CONNECTING)
-                            _statuses.value = currentStatuses.toMap()
-                        }
-                        
-                        val isOnline = checkPrinterStatus(context, printer)
-                        
-                        currentStatuses[printer.id] = if (isOnline) {
-                            PrinterStatus(PrinterState.CONNECTED)
-                        } else {
-                            if (printer.type == "USB") {
-                                val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-                                val device = usbManager.deviceList.values.find { it.deviceName == printer.address || "${it.vendorId}:${it.productId}" == printer.address }
-                                if (device != null) PrinterStatus(PrinterState.OFFLINE) // Permission revoked
-                                else PrinterStatus(PrinterState.DISCONNECTED) // Cable removed
+                // Cancel the previous polling loop before starting a new one.
+                // Without this, every DB emit spawns a new while(isActive) loop
+                // that races against older loops, causing stale CONNECTING writes
+                // to overwrite freshly set CONNECTED states.
+                pollJob?.cancel()
+                pollJob = launch {
+                    while (isActive) {
+                        val currentStatuses = _statuses.value.toMutableMap()
+
+                        for (printer in printers) {
+                            if (!currentStatuses.containsKey(printer.id)) {
+                                currentStatuses[printer.id] = PrinterStatus(PrinterState.CONNECTING)
+                                _statuses.value = currentStatuses.toMap()
+                            }
+
+                            val isOnline = checkPrinterStatus(context, printer)
+
+                            currentStatuses[printer.id] = if (isOnline) {
+                                PrinterStatus(PrinterState.CONNECTED)
                             } else {
-                                PrinterStatus(PrinterState.OFFLINE)
+                                if (printer.type == "USB") {
+                                    val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+                                    val device = usbManager.deviceList.values.find { it.deviceName == printer.address || "${it.vendorId}:${it.productId}" == printer.address }
+                                    if (device != null) PrinterStatus(PrinterState.OFFLINE) // Permission revoked
+                                    else PrinterStatus(PrinterState.DISCONNECTED) // Cable removed
+                                } else {
+                                    PrinterStatus(PrinterState.OFFLINE)
+                                }
                             }
                         }
+                        _statuses.value = currentStatuses.toMap()
+
+                        delay(5000) // Poll every 5 seconds
                     }
-                    _statuses.value = currentStatuses.toMap()
-                    
-                    delay(5000) // Poll every 5 seconds
                 }
             }
         }

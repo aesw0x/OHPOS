@@ -375,15 +375,21 @@ fun InvoicePreviewOverlay(
                             Spacer(modifier = Modifier.height(AppTheme.spacing.md))
 
                             // Summary
-                            val subtotal = lastBill!!.items.sumOf { it.price * it.quantity }
-                            val gst = lastBill!!.bill.totalAmount - subtotal
+                            val sumOfItems = lastBill!!.items.sumOf { it.price * it.quantity }
+                            val totalAmt = lastBill!!.bill.totalAmount
+                            val gstAmt = lastBill!!.bill.gstAmount
+                            val isInclusive = (Math.abs(totalAmt - sumOfItems) < 0.01 && gstAmt > 0)
+                            
+                            val labelBase = if (isInclusive) "Taxable Amount" else "Subtotal"
+                            val displayedBase = if (isInclusive) totalAmt - gstAmt else sumOfItems.toDouble()
+                            val displayedGst = gstAmt
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(text = "Subtotal", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
-                                Text(text = CurrencyFormatter.formatNoDecimals(subtotal), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                                Text(text = labelBase, style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                                Text(text = CurrencyFormatter.formatNoDecimals(displayedBase), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
                             }
                             Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
                             Row(
@@ -391,7 +397,7 @@ fun InvoicePreviewOverlay(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(text = "GST (${lastBill!!.bill.gstRatePercent}%)", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
-                                Text(text = CurrencyFormatter.formatNoDecimals(gst), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                                Text(text = CurrencyFormatter.formatNoDecimals(displayedGst), style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
                             }
                             Spacer(modifier = Modifier.height(AppTheme.spacing.sm))
                             Row(

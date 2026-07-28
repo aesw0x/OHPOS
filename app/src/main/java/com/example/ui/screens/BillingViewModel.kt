@@ -173,8 +173,22 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 gstPrefRepo.restaurantGstPercent.first()
             }
             
-            val gst = if (isGstEnabled) subtotal * (appliedRate / 100.0) else 0.0
-            val totalAmount = subtotal + gst
+            val isInclusive = if (orderType == 1) {
+                gstPrefRepo.deliveryGstInclusive.first()
+            } else {
+                gstPrefRepo.restaurantGstInclusive.first()
+            }
+            
+            val gst: Double
+            val totalAmount: Double
+            if (isInclusive) {
+                val taxableAmount = subtotal / (1 + appliedRate / 100.0)
+                gst = subtotal - taxableAmount
+                totalAmount = subtotal.toDouble()
+            } else {
+                gst = if (isGstEnabled) subtotal * (appliedRate / 100.0) else 0.0
+                totalAmount = subtotal + gst
+            }
             
             val totalItems = currentCart.sumOf { it.quantity }
             
@@ -184,7 +198,7 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 totalItems = totalItems,
                 orderMode = orderModeStr,
                 gstAmount = gst,
-                gstRatePercent = if (isGstEnabled) appliedRate else 0.0
+                gstRatePercent = if (isInclusive || isGstEnabled) appliedRate else 0.0
             )
             
             val billId = billDao.insertBill(bill)
@@ -218,31 +232,26 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
 
             val printerDao = AppDatabase.getDatabase(getApplication<Application>()).printerDao()
             val defaultPrinter = printerDao.getDefaultPrinterSync()
-            
+
             val prefRepo = com.example.data.PrinterPreferencesRepository(getApplication<Application>())
             val printCustomerCopy = prefRepo.printCustomerCopyFlow.first()
             val printKitchenCopy = prefRepo.printKitchenCopyFlow.first()
             val openDrawer = prefRepo.openDrawerFlow.first()
-            
+
             if (defaultPrinter != null) {
-                val currentStatus = com.example.util.PrinterStatusMonitor.statuses.value[defaultPrinter.id]?.state
-                if (currentStatus != com.example.util.PrinterState.CONNECTED) {
-                    _printEvent.value = PrintEvent.Offline(billId.toInt())
-                    billDao.updatePrintStatus(billId.toInt(), "PRINT_FAILED")
-                    com.example.util.AppNotificationManager.notifyPrinterFailure(
-                        getApplication<Application>(),
-                        "Printer offline — receipt for order #${billId.toInt()} was not printed"
-                    )
-                    return@launch
-                }
-                
+                // Do NOT pre-check PrinterStatusMonitor state here.
+                // The monitor uses hasPermission() for USB, which is false until the OS
+                // permission dialog is shown by an actual connection open — meaning it will
+                // always report CONNECTING/OFFLINE for USB before the first real print.
+                // The reprint path (HomeViewModel.printBill) calls PrinterManager directly
+                // with no status guard, which is why it works. We do the same here.
                 _printEvent.value = PrintEvent.Printing
-                
+
                 var success = true
                 if (openDrawer) {
                     com.example.util.PrinterManager.openDrawer(defaultPrinter)
                 }
-                
+
                 if (printKitchenCopy) {
                     com.example.util.PrinterManager.printKitchen(
                         getApplication<Application>(),
@@ -251,12 +260,12 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                         itemsWithBillId
                     )
                 }
-                
+
                 if (printCustomerCopy) {
                     success = com.example.util.PrinterManager.printReceipt(
-                        getApplication<Application>(), 
-                        defaultPrinter, 
-                        bill.copy(id = billId.toInt()), 
+                        getApplication<Application>(),
+                        defaultPrinter,
+                        bill.copy(id = billId.toInt()),
                         itemsWithBillId,
                         prefRepo.resNameFlow.first(),
                         prefRepo.resAddressFlow.first(),
@@ -274,12 +283,13 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                         prefRepo.printGstBreakdownFlow.first(),
                         prefRepo.printDiscountFlow.first(),
                         prefRepo.printCustomerNameFlow.first(),
-                        prefRepo.printCustomerPhoneFlow.first()
+                        prefRepo.printCustomerPhoneFlow.first(),
+                        prefRepo.qrCodeContentFlow.first()
                     )
                 }
 
                 billDao.updatePrintStatus(billId.toInt(), if (success) "PRINTED" else "PRINT_FAILED")
-                
+
                 if (success) {
                     _printEvent.value = PrintEvent.Success(billId.toInt())
                 } else {

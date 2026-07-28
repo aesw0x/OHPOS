@@ -78,6 +78,8 @@ fun BillingScreen(
     val gstPrefRepo = remember { com.example.data.GstPreferencesRepository(context) }
     val restaurantGst by gstPrefRepo.restaurantGstPercent.collectAsState(initial = 5.0)
     val deliveryGst by gstPrefRepo.deliveryGstPercent.collectAsState(initial = 18.0)
+    val restaurantGstInclusive by gstPrefRepo.restaurantGstInclusive.collectAsState(initial = false)
+    val deliveryGstInclusive by gstPrefRepo.deliveryGstInclusive.collectAsState(initial = false)
     
     LaunchedEffect(showToast) {
         if (showToast) {
@@ -88,6 +90,7 @@ fun BillingScreen(
 
     var selectedOrderType by remember { mutableStateOf(0) } // 0: Restaurant, 1: Delivery
     val currentGstRate = if (selectedOrderType == 1) deliveryGst else restaurantGst
+    val currentGstInclusive = if (selectedOrderType == 1) deliveryGstInclusive else restaurantGstInclusive
     
     var isCartExpanded by remember { mutableStateOf(false) }
 
@@ -115,11 +118,15 @@ fun BillingScreen(
     }
 
     val animatedGst by animateFloatAsState(
-        targetValue = if (isGstEnabled) (subtotal * (currentGstRate / 100.0)).toFloat() else 0f,
+        targetValue = if (currentGstInclusive) {
+            (subtotal - (subtotal / (1 + currentGstRate / 100.0))).toFloat()
+        } else if (isGstEnabled) {
+            (subtotal * (currentGstRate / 100.0)).toFloat()
+        } else 0f,
         animationSpec = spring(dampingRatio = 0.76f, stiffness = 180f),
         label = "gst"
     )
-    val animatedTotal = subtotal.toFloat() + animatedGst
+    val animatedTotal = if (currentGstInclusive) subtotal.toFloat() else subtotal.toFloat() + animatedGst
 
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
@@ -352,12 +359,12 @@ fun BillingScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Subtotal",
+                                    text = if (currentGstInclusive) "Taxable Amount" else "Subtotal",
                                     style = AppTheme.typography.bodyLarge,
                                     color = AppTheme.colors.textSecondary
                                 )
                                 Text(
-                                    text = com.example.util.CurrencyFormatter.format(subtotal),
+                                    text = com.example.util.CurrencyFormatter.format(if (currentGstInclusive) subtotal - animatedGst.toDouble() else subtotal),
                                     style = AppTheme.typography.titleMedium,
                                     color = AppTheme.colors.textPrimary
                                 )
@@ -375,15 +382,18 @@ fun BillingScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Switch(
-                                        checked = isGstEnabled,
-                                        onCheckedChange = { isGstEnabled = it },
+                                        checked = if (currentGstInclusive) true else isGstEnabled,
+                                        onCheckedChange = { if (!currentGstInclusive) isGstEnabled = it },
+                                        enabled = !currentGstInclusive,
                                         modifier = Modifier.scale(0.8f),
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = AppTheme.colors.background,
                                             checkedTrackColor = AppTheme.colors.accent,
                                             uncheckedThumbColor = AppTheme.colors.textSecondary,
                                             uncheckedTrackColor = AppTheme.colors.surfaceLighter,
-                                            uncheckedBorderColor = AppTheme.colors.borderLight
+                                            uncheckedBorderColor = AppTheme.colors.borderLight,
+                                            disabledCheckedThumbColor = AppTheme.colors.background.copy(alpha = 0.5f),
+                                            disabledCheckedTrackColor = AppTheme.colors.accent.copy(alpha = 0.5f)
                                         )
                                     )
                                 }
