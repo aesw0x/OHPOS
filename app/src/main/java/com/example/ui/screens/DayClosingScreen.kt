@@ -46,6 +46,7 @@ fun DayClosingScreen(
     val stats by viewModel.dayStats.collectAsState()
     val isDayClosed by viewModel.isDayClosed.collectAsState()
     val lastClosure by viewModel.lastClosure.collectAsState()
+    val generationProgress by viewModel.generationProgress.collectAsState()
     
     val dailyClosingPrefRepo = remember { com.example.data.DailyClosingPreferencesRepository(context) }
     val savedFolderUri by dailyClosingPrefRepo.exportFolderUri.collectAsState(initial = null)
@@ -129,7 +130,9 @@ fun DayClosingScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = AppTheme.colors.accent)
                     Spacer(modifier = Modifier.height(AppTheme.spacing.md))
-                    Text("Generating Daily Report...", color = AppTheme.colors.textPrimary)
+                    Text("Generating Daily Closing Report", style = AppTheme.typography.titleMedium, color = AppTheme.colors.textPrimary)
+                    Spacer(modifier = Modifier.height(AppTheme.spacing.sm))
+                    Text(generationProgress.ifEmpty { "Please wait while today's report is being prepared..." }, style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
                 }
             }
         }

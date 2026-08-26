@@ -172,6 +172,46 @@ object BackupRestoreManager {
                 if (printers != null) {
                     for (p in printers!!) db.printerDao().insertPrinter(p)
                 }
+
+                // After restoring bills, re-establish the business-day sentinel so that
+                // all restored historical bills are treated as archived (not "today's").
+                //
+                // Background: HomeViewModel and DayClosingViewModel define "today's bills"
+                // as bills whose timestamp > lastClosure.closedAtTimestamp.
+                // clearAllTables() above wiped daily_closures, making the sentinel fall
+                // back to 0L, which causes every restored bill (any 2025/2026 timestamp)
+                // to appear in Today's Overview.
+                //
+                // Fix: insert a synthetic DailyClosure whose closedAtTimestamp equals the
+                // timestamp of the most recent restored bill. Bills created after this
+                // restore will have a later timestamp and correctly appear as "today's".
+                // Bills from the backup are all <= this sentinel and remain historical.
+                //
+                // totalOrders = 0 marks this as a synthetic/restore closure (not a real
+                // business-day close) to distinguish it in the closure list if needed.
+                if (billsData != null) {
+                    val restoredBills = db.billDao().getBillsSync()
+                    val latestBillTimestamp = restoredBills.maxOfOrNull { it.timestamp }
+                    if (latestBillTimestamp != null) {
+                        val cal = java.util.Calendar.getInstance()
+                        cal.timeInMillis = latestBillTimestamp
+                        val sentinelDateString = String.format(
+                            "%d-%02d-%02d",
+                            cal.get(java.util.Calendar.YEAR),
+                            cal.get(java.util.Calendar.MONTH) + 1,
+                            cal.get(java.util.Calendar.DAY_OF_MONTH)
+                        )
+                        val syntheticClosure = com.example.data.DailyClosure(
+                            dateString = sentinelDateString,
+                            closedAtTimestamp = latestBillTimestamp,
+                            totalOrders = 0,   // 0 = synthetic restore sentinel, not a real closure
+                            totalSales = 0.0,
+                            pdfFilePath = null
+                        )
+                        db.dailyClosureDao().insertClosure(syntheticClosure)
+                        Log.d("BackupRestore", "Inserted restore sentinel closure: date=$sentinelDateString ts=$latestBillTimestamp")
+                    }
+                }
             }
 
             // Outside transaction because DataStore/SharedPreferences don't support it directly

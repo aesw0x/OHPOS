@@ -144,12 +144,40 @@ object PdfGenerator {
         context: Context,
         folderUri: Uri,
         dayStats: DayStats,
-        bills: List<BillWithItems>
-    ): String? = withContext(Dispatchers.IO) {
+        bills: List<BillWithItems>,
+        onProgress: (String) -> Unit = {}
+    ): String = withContext(Dispatchers.IO) {
+        var document: PdfDocument? = null
         try {
-            val document = PdfDocument()
-            val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-            var page = document.startPage(pageInfo)
+            onProgress("Preparing summary...")
+            document = PdfDocument()
+            
+            // Calculate total pages for "Page X of Y"
+            var totalPages = 1
+            for (billWithItems in bills) {
+                var itemsCount = billWithItems.items.size
+                var pagesForBill = 1
+                // roughly 20 items per page after the first page (which has header)
+                if (itemsCount > 20) {
+                    pagesForBill += (itemsCount - 20) / 30
+                    if ((itemsCount - 20) % 30 > 0) pagesForBill++
+                }
+                totalPages += pagesForBill
+            }
+
+            var currentPageNum = 1
+
+            fun drawFooter(canvas: Canvas, paint: Paint) {
+                paint.textSize = 10f
+                paint.textAlign = Paint.Align.CENTER
+                paint.color = Color.DKGRAY
+                canvas.drawText("Page $currentPageNum of $totalPages", 297f, 820f, paint)
+                paint.color = Color.BLACK
+                paint.textAlign = Paint.Align.LEFT
+            }
+
+            // Page 1: Summary
+            var page = document.startPage(PdfDocument.PageInfo.Builder(595, 842, currentPageNum).create())
             var canvas = page.canvas
             var paint = Paint()
             var yPos = 50f
@@ -158,20 +186,45 @@ object PdfGenerator {
             paint.textAlign = Paint.Align.CENTER
             paint.isFakeBoldText = true
             canvas.drawText(dayStats.restaurantName, 297f, yPos, paint)
-            yPos += 40f
+            yPos += 30f
+            
+            val prefRepo = PrinterPreferencesRepository(context)
+            val gstIn = prefRepo.resGstFlow.first()
+            val restaurantAddress = prefRepo.resAddressFlow.first()
+            val restaurantPhone = prefRepo.resPhoneFlow.first()
+
+            paint.textSize = 12f
+            paint.isFakeBoldText = false
+            canvas.drawText(restaurantAddress, 297f, yPos, paint)
+            yPos += 15f
+            canvas.drawText("Phone: $restaurantPhone", 297f, yPos, paint)
+            yPos += 15f
+            if (gstIn.isNotBlank()) {
+                canvas.drawText("GSTIN: $gstIn", 297f, yPos, paint)
+                yPos += 15f
+            }
+            yPos += 15f
+
+            paint.textSize = 18f
+            paint.isFakeBoldText = true
+            canvas.drawText("Daily Closing Report", 297f, yPos, paint)
+            yPos += 30f
             
             paint.textSize = 14f
             paint.isFakeBoldText = false
-            canvas.drawText("Daily Closing Report", 297f, yPos, paint)
-            yPos += 25f
-            
-            val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-            canvas.drawText("Business Date: ${dayStats.businessDate}", 297f, yPos, paint)
-            yPos += 20f
-            canvas.drawText("Generated: ${dateFormat.format(Date())}", 297f, yPos, paint)
-            yPos += 30f
+            val dateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault())
+            val timeFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
+            val now = Date()
             
             paint.textAlign = Paint.Align.LEFT
+            canvas.drawText("Date: ${dayStats.businessDate}", 50f, yPos, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText("Closing Time: ${timeFormat.format(now)}", 545f, yPos, paint)
+            yPos += 20f
+            paint.textAlign = Paint.Align.LEFT
+            canvas.drawText("Cashier/User: Admin", 50f, yPos, paint)
+            yPos += 30f
+            
             paint.isFakeBoldText = true
             canvas.drawText("Business Summary", 50f, yPos, paint)
             yPos += 20f
@@ -179,88 +232,200 @@ object PdfGenerator {
             yPos += 30f
             
             paint.isFakeBoldText = false
+            
+            var totalCgst = 0.0
+            var totalSgst = 0.0
+            var totalGst = 0.0
+            var taxableAmountTotal = 0.0
+            
+            for (b in bills) {
+                totalGst += b.bill.gstAmount
+                val sumItems = b.items.sumOf { it.price * it.quantity }
+                val isInclusive = (Math.abs(b.bill.totalAmount - sumItems) < 0.01 && b.bill.gstAmount > 0)
+                if (isInclusive) {
+                    taxableAmountTotal += (b.bill.totalAmount - b.bill.gstAmount)
+                } else {
+                    taxableAmountTotal += sumItems.toDouble()
+                }
+            }
+            totalCgst = totalGst / 2.0
+            totalSgst = totalGst / 2.0
+
+            val restOrders = bills.count { it.bill.orderMode != "Delivery" }
+            val onlineOrders = bills.count { it.bill.orderMode == "Delivery" }
+
             val summaryItems = listOf(
-                "Orders:" to dayStats.orders.toString(),
-                "Gross Sales:" to CurrencyFormatter.format(dayStats.grossSales),
-                "GST Collected:" to CurrencyFormatter.format(dayStats.gstCollected),
-                "Discounts:" to CurrencyFormatter.format(dayStats.discounts),
-                "Cash:" to CurrencyFormatter.format(dayStats.cash),
-                "UPI:" to CurrencyFormatter.format(dayStats.upi),
-                "Card:" to CurrencyFormatter.format(dayStats.card),
-                "Average Bill:" to CurrencyFormatter.format(dayStats.averageBill),
-                "Highest Bill:" to CurrencyFormatter.format(dayStats.highestBill),
-                "Lowest Bill:" to CurrencyFormatter.format(dayStats.lowestBill),
-                "Top Selling Item:" to dayStats.topSellingItem,
-                "Top Selling Category:" to dayStats.topSellingCategory,
-                "Items Sold:" to dayStats.itemsSold.toString()
+                "Total Orders" to dayStats.orders.toString(),
+                "Restaurant Orders Count" to restOrders.toString(),
+                "Online Orders Count" to onlineOrders.toString(),
+                "" to "",
+                "Taxable Amount" to CurrencyFormatter.format(taxableAmountTotal),
+                "Total CGST" to CurrencyFormatter.format(totalCgst),
+                "Total SGST" to CurrencyFormatter.format(totalSgst),
+                "Total GST" to CurrencyFormatter.format(totalGst),
+                "" to "",
+                "Total Sales" to CurrencyFormatter.format(dayStats.grossSales - dayStats.gstCollected),
+                "Grand Total" to CurrencyFormatter.format(dayStats.grossSales)
             )
             
             for ((label, value) in summaryItems) {
+                if (label.isBlank()) {
+                    yPos += 10f
+                    canvas.drawLine(50f, yPos, 545f, yPos, paint)
+                    yPos += 20f
+                    continue
+                }
                 canvas.drawText(label, 50f, yPos, paint)
                 paint.textAlign = Paint.Align.RIGHT
                 canvas.drawText(value, 545f, yPos, paint)
                 paint.textAlign = Paint.Align.LEFT
-                yPos += 20f
+                yPos += 25f
             }
             
-            yPos += 20f
-            paint.isFakeBoldText = true
-            canvas.drawText("Order History", 50f, yPos, paint)
-            yPos += 20f
-            canvas.drawLine(50f, yPos, 545f, yPos, paint)
-            yPos += 30f
+            drawFooter(canvas, paint)
+            document.finishPage(page)
             
-            paint.isFakeBoldText = false
-            for (billWithItems in bills.sortedBy { it.bill.timestamp }) {
-                val b = billWithItems.bill
-                if (yPos > 780f) {
+            onProgress("Generating invoices...")
+            
+            for ((index, billWithItems) in bills.sortedBy { it.bill.timestamp }.withIndex()) {
+                currentPageNum++
+                page = document.startPage(PdfDocument.PageInfo.Builder(595, 842, currentPageNum).create())
+                canvas = page.canvas
+                yPos = 50f
+                paint.color = Color.BLACK
+                
+                // Invoice Header
+                paint.textSize = 20f
+                paint.textAlign = Paint.Align.CENTER
+                paint.isFakeBoldText = true
+                canvas.drawText(dayStats.restaurantName, 297f, yPos, paint)
+                yPos += 25f
+                
+                paint.textSize = 12f
+                paint.isFakeBoldText = false
+                canvas.drawText(restaurantAddress, 297f, yPos, paint)
+                yPos += 15f
+                canvas.drawText("Phone: $restaurantPhone", 297f, yPos, paint)
+                yPos += 15f
+                if (gstIn.isNotBlank()) {
+                    canvas.drawText("GSTIN: $gstIn", 297f, yPos, paint)
+                    yPos += 15f
+                }
+                yPos += 20f
+                
+                paint.textAlign = Paint.Align.LEFT
+                paint.textSize = 12f
+                val billTime = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date(billWithItems.bill.timestamp))
+                
+                canvas.drawText("Invoice: #${billWithItems.bill.id}", 50f, yPos, paint)
+                paint.textAlign = Paint.Align.RIGHT
+                canvas.drawText("Date: $billTime", 545f, yPos, paint)
+                yPos += 20f
+                
+                paint.textAlign = Paint.Align.LEFT
+                canvas.drawText("Type: ${billWithItems.bill.orderMode}", 50f, yPos, paint)
+                paint.textAlign = Paint.Align.RIGHT
+                canvas.drawText("Customer: Walk-in", 545f, yPos, paint)
+                yPos += 20f
+                
+                // Table Header
+                canvas.drawLine(50f, yPos, 545f, yPos, paint)
+                yPos += 20f
+                paint.isFakeBoldText = true
+                paint.textAlign = Paint.Align.LEFT
+                canvas.drawText("Items", 50f, yPos, paint)
+                paint.textAlign = Paint.Align.RIGHT
+                canvas.drawText("Qty", 350f, yPos, paint)
+                canvas.drawText("Rate", 450f, yPos, paint)
+                canvas.drawText("Amount", 545f, yPos, paint)
+                yPos += 10f
+                canvas.drawLine(50f, yPos, 545f, yPos, paint)
+                yPos += 20f
+                
+                paint.isFakeBoldText = false
+                
+                // Items
+                for (item in billWithItems.items) {
+                    if (yPos > 750f) {
+                        drawFooter(canvas, paint)
+                        document.finishPage(page)
+                        currentPageNum++
+                        page = document.startPage(PdfDocument.PageInfo.Builder(595, 842, currentPageNum).create())
+                        canvas = page.canvas
+                        yPos = 50f
+                    }
+                    paint.textAlign = Paint.Align.LEFT
+                    canvas.drawText(item.menuItemName, 50f, yPos, paint)
+                    paint.textAlign = Paint.Align.RIGHT
+                    canvas.drawText(item.quantity.toString(), 350f, yPos, paint)
+                    canvas.drawText(CurrencyFormatter.formatNoDecimals(item.price), 450f, yPos, paint)
+                    canvas.drawText(CurrencyFormatter.formatNoDecimals(item.price * item.quantity), 545f, yPos, paint)
+                    yPos += 20f
+                }
+                
+                yPos += 10f
+                canvas.drawLine(50f, yPos, 545f, yPos, paint)
+                yPos += 20f
+                
+                // Totals
+                if (yPos > 650f) {
+                    drawFooter(canvas, paint)
                     document.finishPage(page)
-                    page = document.startPage(pageInfo)
+                    currentPageNum++
+                    page = document.startPage(PdfDocument.PageInfo.Builder(595, 842, currentPageNum).create())
                     canvas = page.canvas
                     yPos = 50f
                 }
                 
-                val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(b.timestamp))
-                val lineStr = "$timeStr | Inv: ${b.id} | ${b.paymentMethod} | Items: ${b.totalItems} | GST: ${CurrencyFormatter.formatNoDecimals(b.gstAmount)} | Total: ${CurrencyFormatter.formatNoDecimals(b.totalAmount)}"
-                canvas.drawText(lineStr, 50f, yPos, paint)
-                yPos += 20f
-            }
-            
-            yPos += 20f
-            if (yPos > 750f) {
-                document.finishPage(page)
-                page = document.startPage(pageInfo)
-                canvas = page.canvas
-                yPos = 50f
-            }
-            
-            paint.isFakeBoldText = true
-            canvas.drawLine(50f, yPos, 545f, yPos, paint)
-            yPos += 30f
-            
-            val finalItems = listOf(
-                "Total Orders:" to dayStats.orders.toString(),
-                "Total GST:" to CurrencyFormatter.format(dayStats.gstCollected),
-                "Total Discounts:" to CurrencyFormatter.format(dayStats.discounts),
-                "Net Sales:" to CurrencyFormatter.format(dayStats.grossSales - dayStats.gstCollected),
-                "Grand Total:" to CurrencyFormatter.format(dayStats.grossSales)
-            )
-            
-            for ((label, value) in finalItems) {
+                val sumItems = billWithItems.items.sumOf { it.price * it.quantity }
+                val bAmt = billWithItems.bill.totalAmount
+                val bGst = billWithItems.bill.gstAmount
+                val bIsInc = (Math.abs(bAmt - sumItems) < 0.01 && bGst > 0)
+                val baseLabel = if (bIsInc) "Taxable Amount" else "Subtotal"
+                val bBase = if (bIsInc) bAmt - bGst else sumItems.toDouble()
+                
+                if (bGst > 0) {
+                    val hRate = billWithItems.bill.gstRatePercent / 2.0
+                    val hGst = bGst / 2.0
+                    
+                    paint.textAlign = Paint.Align.LEFT
+                    canvas.drawText(baseLabel, 50f, yPos, paint)
+                    paint.textAlign = Paint.Align.RIGHT
+                    canvas.drawText(CurrencyFormatter.formatNoDecimals(bBase), 545f, yPos, paint)
+                    yPos += 20f
+                    
+                    paint.textAlign = Paint.Align.LEFT
+                    canvas.drawText("CGST ($hRate%)", 50f, yPos, paint)
+                    paint.textAlign = Paint.Align.RIGHT
+                    canvas.drawText(CurrencyFormatter.formatNoDecimals(hGst), 545f, yPos, paint)
+                    yPos += 20f
+                    
+                    paint.textAlign = Paint.Align.LEFT
+                    canvas.drawText("SGST ($hRate%)", 50f, yPos, paint)
+                    paint.textAlign = Paint.Align.RIGHT
+                    canvas.drawText(CurrencyFormatter.formatNoDecimals(hGst), 545f, yPos, paint)
+                    yPos += 20f
+                }
+                
+                paint.isFakeBoldText = true
+                paint.textSize = 14f
                 paint.textAlign = Paint.Align.LEFT
-                canvas.drawText(label, 50f, yPos, paint)
+                canvas.drawText("Grand Total", 50f, yPos, paint)
                 paint.textAlign = Paint.Align.RIGHT
-                canvas.drawText(value, 545f, yPos, paint)
-                yPos += 20f
+                canvas.drawText(CurrencyFormatter.formatNoDecimals(bAmt), 545f, yPos, paint)
+                
+                drawFooter(canvas, paint)
+                document.finishPage(page)
             }
             
-            document.finishPage(page)
+            onProgress("Saving report...")
             
             val df = DocumentFile.fromTreeUri(context, folderUri)
+                ?: throw Exception("Could not access the selected folder. Please check folder permissions.")
             val fileName = "OHPOS_Daily_Report_${dayStats.businessDate}.pdf"
-            var newFile = df?.findFile(fileName)
+            var newFile = df.findFile(fileName)
             if (newFile == null) {
-                newFile = df?.createFile("application/pdf", fileName)
+                newFile = df.createFile("application/pdf", fileName)
             }
             
             if (newFile != null) {
@@ -269,15 +434,18 @@ object PdfGenerator {
                     document.writeTo(outStream)
                     outStream.close()
                     document.close()
+                    onProgress("Complete.")
                     return@withContext newFile.uri.toString()
+                } else {
+                    throw Exception("Could not open output stream to save PDF.")
                 }
+            } else {
+                throw Exception("Failed to create PDF file in the specified directory.")
             }
-            
-            document.close()
-            null
         } catch (e: Exception) {
+            document?.close()
             e.printStackTrace()
-            null
+            throw Exception("Failed to generate PDF: ${e.localizedMessage ?: e.message}")
         }
     }
 

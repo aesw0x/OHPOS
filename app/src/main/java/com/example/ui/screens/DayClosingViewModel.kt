@@ -48,6 +48,9 @@ class DayClosingViewModel(application: Application) : AndroidViewModel(applicati
     private val _autoCloseFailed = MutableStateFlow(false)
     val autoCloseFailed = _autoCloseFailed.asStateFlow()
     
+    private val _generationProgress = MutableStateFlow("")
+    val generationProgress = _generationProgress.asStateFlow()
+    
     fun clearAutoCloseFailure() {
         _autoCloseFailed.value = false
     }
@@ -287,11 +290,7 @@ class DayClosingViewModel(application: Application) : AndroidViewModel(applicati
                     
                     try {
                         val genUriStr = com.example.util.PdfGenerator.generateDailyReport(context, android.net.Uri.parse(savedFolderUriStr), autoStats, dayBills)
-                        if (genUriStr != null) {
-                            pdfUriStr = genUriStr
-                        } else {
-                            _autoCloseFailed.value = true
-                        }
+                        pdfUriStr = genUriStr
                     } catch (e: Exception) {
                         e.printStackTrace()
                         _autoCloseFailed.value = true
@@ -336,10 +335,18 @@ class DayClosingViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
             
-            val bills = todayBillsFlow.value
+            val allBills = billDao.getAllBills().first()
+            val closure = closureDao.getLastClosureFlow().first()
+            val lastClosedTimestamp = closure?.closedAtTimestamp ?: 0L
+            val billsToClose = allBills.filter { it.bill.timestamp > lastClosedTimestamp }
             
-            val uriStr = com.example.util.PdfGenerator.generateDailyReport(context, folderUri, stats, bills)
-            if (uriStr != null) {
+            android.util.Log.d("DayClosing", "Total bills in DB: ${allBills.size}")
+            android.util.Log.d("DayClosing", "Bills passed to PDF generator: ${billsToClose.size}")
+            
+            try {
+                val uriStr = com.example.util.PdfGenerator.generateDailyReport(context, folderUri, stats, billsToClose) { progressText ->
+                    _generationProgress.value = progressText
+                }
                 val closure = DailyClosure(
                     dateString = stats.businessDate,
                     closedAtTimestamp = System.currentTimeMillis(),
@@ -352,9 +359,10 @@ class DayClosingViewModel(application: Application) : AndroidViewModel(applicati
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     onSuccess()
                 }
-            } else {
+            } catch (e: Exception) {
+                e.printStackTrace()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    onError("Failed to generate PDF")
+                    onError(e.message ?: "Failed to generate PDF")
                 }
             }
         }

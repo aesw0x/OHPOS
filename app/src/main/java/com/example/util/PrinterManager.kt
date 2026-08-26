@@ -30,6 +30,19 @@ object PrinterManager {
 
     private val printMutex = Mutex()
 
+    /**
+     * True while a print job is actively transmitting data through a Bluetooth socket.
+     * PrinterStatusMonitor reads this flag before opening its own RFCOMM probe connection:
+     * if isPrinting is true it skips the probe entirely to avoid competing on the same
+     * SPP channel and causing partial receipt output.
+     *
+     * Written only inside printMutex.withLock{} with try/finally, so it is always
+     * cleared when the print path exits — even on exception.
+     */
+    @Volatile
+    var isPrinting: Boolean = false
+        private set
+
     private fun getConnection(printer: SavedPrinter): DeviceConnection {
         return when (printer.type) {
             "WIFI", "Network / Wi-Fi" -> {
@@ -50,6 +63,7 @@ object PrinterManager {
 
     suspend fun printTest(context: Context, printer: SavedPrinter): Boolean = withContext(Dispatchers.IO) {
         printMutex.withLock {
+            isPrinting = true
             try {
                 val connection = getConnection(printer)
                 connection.connect()
@@ -79,12 +93,15 @@ object PrinterManager {
             } catch (e: Exception) {
                 e.printStackTrace()
                 false
+            } finally {
+                isPrinting = false
             }
         }
     }
 
     suspend fun openDrawer(printer: SavedPrinter): Boolean = withContext(Dispatchers.IO) {
         printMutex.withLock {
+            isPrinting = true
             try {
                 val connection = getConnection(printer)
                 connection.connect()
@@ -94,6 +111,8 @@ object PrinterManager {
                 true
             } catch (e: Exception) {
                 false
+            } finally {
+                isPrinting = false
             }
         }
     }
@@ -123,13 +142,15 @@ object PrinterManager {
         qrCodeContent: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         printMutex.withLock {
+            isPrinting = true
+            var escPos: EscPosPrinter? = null
             try {
                 val connection = getConnection(printer)
                 connection.connect()
                 val prefRepo = com.example.data.PrinterPreferencesRepository(context)
                 val paperSize = prefRepo.paperSizeFlow.first()
                 val charsPerLine = if (paperSize == 80) 48 else 32
-                val escPos = EscPosPrinter(connection, 203, paperSize.toFloat(), charsPerLine)
+                escPos = EscPosPrinter(connection, 203, paperSize.toFloat(), charsPerLine)
                 
                 val dateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
                 val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -193,6 +214,10 @@ object PrinterManager {
                     finalMsg += "[C]\n[C]<qrcode size='20'>${qrData}</qrcode>\n"
                 }
                 
+                // printFormattedTextAndCut sends the full receipt body then the cut command
+                // as two separate DeviceConnection.send() calls. Both must complete before
+                // disconnectPrinter() is called. Any IOException from either send (body or cut)
+                // propagates here as an exception and is caught below → returns false.
                 escPos.printFormattedTextAndCut(
                     headerText +
                     "[L]\n" +
@@ -209,11 +234,16 @@ object PrinterManager {
                     finalMsg,
                     RECEIPT_CUT_FEED_MM
                 )
-                escPos.disconnectPrinter()
                 true
             } catch (e: Exception) {
                 e.printStackTrace()
                 false
+            } finally {
+                // Always disconnect — whether the print succeeded, failed, or threw an exception.
+                // This guarantees the Bluetooth socket is never left open between print jobs,
+                // preventing a broken socket from being reused on the next print attempt.
+                try { escPos?.disconnectPrinter() } catch (_: Exception) { }
+                isPrinting = false
             }
         }
     }
@@ -225,13 +255,15 @@ object PrinterManager {
         items: List<BillItem>
     ): Boolean = withContext(Dispatchers.IO) {
         printMutex.withLock {
+            isPrinting = true
+            var escPos: EscPosPrinter? = null
             try {
                 val connection = getConnection(printer)
                 connection.connect()
                 val prefRepo = com.example.data.PrinterPreferencesRepository(context)
                 val paperSize = prefRepo.paperSizeFlow.first()
                 val charsPerLine = if (paperSize == 80) 48 else 32
-                val escPos = EscPosPrinter(connection, 203, paperSize.toFloat(), charsPerLine)
+                escPos = EscPosPrinter(connection, 203, paperSize.toFloat(), charsPerLine)
                 
                 val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
                 val date = Date(bill.timestamp)
@@ -252,11 +284,13 @@ object PrinterManager {
                     "[C]" + "-".repeat(charsPerLine) + "\n",
                     RECEIPT_CUT_FEED_MM
                 )
-                escPos.disconnectPrinter()
                 true
             } catch (e: Exception) {
                 e.printStackTrace()
                 false
+            } finally {
+                try { escPos?.disconnectPrinter() } catch (_: Exception) { }
+                isPrinting = false
             }
         }
     }
