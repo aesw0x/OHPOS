@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -9,33 +8,33 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.components.AppScaffold
 import com.example.ui.components.AppTopBar
-import androidx.compose.material3.Button
 import com.example.ui.components.bouncyClickable
 import com.example.ui.theme.AppTheme
 import com.example.util.CurrencyFormatter
+import kotlinx.coroutines.launch
 
 @Composable
 fun DayClosingScreen(
@@ -47,32 +46,52 @@ fun DayClosingScreen(
     val isDayClosed by viewModel.isDayClosed.collectAsState()
     val lastClosure by viewModel.lastClosure.collectAsState()
     val generationProgress by viewModel.generationProgress.collectAsState()
-    
+
     val dailyClosingPrefRepo = remember { com.example.data.DailyClosingPreferencesRepository(context) }
     val savedFolderUri by dailyClosingPrefRepo.exportFolderUri.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
-    
+
+    var pendingFolderUri by remember { mutableStateOf<Uri?>(null) }
+    var openConfirmAfterPick by remember { mutableStateOf(false) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var showLoadingDialog by remember { mutableStateOf(false) }
-    
+
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            scope.launch {
-                dailyClosingPrefRepo.setExportFolderUri(uri.toString())
-                showConfirmDialog = true
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                pendingFolderUri = uri
+                scope.launch {
+                    dailyClosingPrefRepo.setExportFolderUri(uri.toString())
+                    if (openConfirmAfterPick) {
+                        openConfirmAfterPick = false
+                        showConfirmDialog = true
+                    } else {
+                        Toast.makeText(context, "Export folder updated", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: SecurityException) {
+                openConfirmAfterPick = false
+                Toast.makeText(context, "Folder does not allow persistent access. Please choose another.", Toast.LENGTH_LONG).show()
             }
+        } else {
+            openConfirmAfterPick = false
         }
     }
-    
+
     val handleCloseDay = {
-        if (savedFolderUri == null) {
+        val targetUri = pendingFolderUri ?: savedFolderUri?.let { Uri.parse(it) }
+        if (targetUri == null) {
+            openConfirmAfterPick = true
             folderPicker.launch(null)
         } else {
             showConfirmDialog = true
         }
     }
-    
+
     if (showConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showConfirmDialog = false },
@@ -81,11 +100,18 @@ fun DayClosingScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val targetUri = pendingFolderUri ?: savedFolderUri?.let { Uri.parse(it) }
+                        if (targetUri == null) {
+                            showConfirmDialog = false
+                            openConfirmAfterPick = true
+                            folderPicker.launch(null)
+                            return@TextButton
+                        }
                         showConfirmDialog = false
                         showLoadingDialog = true
                         viewModel.closeDay(
                             context = context,
-                            folderUri = Uri.parse(savedFolderUri!!),
+                            folderUri = targetUri,
                             onSuccess = {
                                 showLoadingDialog = false
                                 onBackClick()
@@ -114,7 +140,7 @@ fun DayClosingScreen(
             textContentColor = AppTheme.colors.textSecondary
         )
     }
-    
+
     if (showLoadingDialog) {
         Dialog(
             onDismissRequest = {},
@@ -143,7 +169,10 @@ fun DayClosingScreen(
             AppTopBar(
                 title = "Day Closing",
                 onBackClick = onBackClick,
-                onTrailingClick = {} // Keep it empty for now
+                onTrailingClick = {},
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = AppTheme.spacing.lg)
             )
         }
     ) {
@@ -152,8 +181,8 @@ fun DayClosingScreen(
                 .fillMaxSize()
                 .padding(horizontal = AppTheme.spacing.lg),
             contentPadding = PaddingValues(
-                top = 100.dp,
-                bottom = 120.dp
+                top = 100.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+                bottom = 120.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             ),
             verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)
         ) {
@@ -164,7 +193,7 @@ fun DayClosingScreen(
                     color = AppTheme.colors.textPrimary
                 )
             }
-            
+
             val summaryItems = listOf(
                 "Restaurant Name" to stats.restaurantName,
                 "Business Date" to stats.businessDate,
@@ -184,7 +213,7 @@ fun DayClosingScreen(
                 "Opening Time" to stats.openingTime,
                 "Current Time" to stats.currentTime
             )
-            
+
             for ((label, value) in summaryItems) {
                 item {
                     Row(
@@ -200,27 +229,64 @@ fun DayClosingScreen(
                     }
                 }
             }
-            
+
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppTheme.radius.md)
+                        .background(AppTheme.colors.surface)
+                        .bouncyClickable {
+                            openConfirmAfterPick = false
+                            folderPicker.launch(null)
+                        }
+                        .padding(AppTheme.spacing.md),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = AppTheme.colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.width(AppTheme.spacing.md))
+                        Column {
+                            Text("Export Folder", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textPrimary)
+                            Text(
+                                text = (pendingFolderUri?.lastPathSegment
+                                    ?: savedFolderUri?.let { Uri.parse(it).lastPathSegment }
+                                    ?: "Not selected"),
+                                style = AppTheme.typography.labelMedium,
+                                color = AppTheme.colors.textSecondary
+                            )
+                        }
+                    }
+                    Text("Change", style = AppTheme.typography.labelMedium, color = AppTheme.colors.accent)
+                }
+            }
+
             item {
                 Spacer(modifier = Modifier.height(AppTheme.spacing.md))
                 if (isDayClosed) {
-                    val closureTimeStr = lastClosure?.let { 
+                    val closureTimeStr = lastClosure?.let {
                         java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.closedAtTimestamp))
                     } ?: "unknown time"
-                    
+
                     Text(
                         text = "Today's business day was already closed at $closureTimeStr.",
                         style = AppTheme.typography.bodyLarge,
                         color = AppTheme.colors.accent,
                         modifier = Modifier.fillMaxWidth().padding(vertical = AppTheme.spacing.sm),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        textAlign = TextAlign.Center
                     )
                 } else {
                     Button(
                         onClick = handleCloseDay,
-                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.accent),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                        shape = RoundedCornerShape(16.dp)
                     ) {
                         Icon(imageVector = Icons.Rounded.EventAvailable, contentDescription = null, tint = AppTheme.colors.background)
                         Spacer(modifier = Modifier.width(8.dp))

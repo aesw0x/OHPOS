@@ -26,6 +26,9 @@ interface MenuDao {
     @Query("SELECT COUNT(*) FROM menu_items")
     suspend fun getCount(): Int
 
+    @Query("SELECT EXISTS(SELECT 1 FROM menu_items LIMIT 1)")
+    suspend fun hasAnyMenuItemSync(): Boolean
+
     @Query("DELETE FROM menu_items WHERE id = :id")
     suspend fun deleteItem(id: Int)
 }

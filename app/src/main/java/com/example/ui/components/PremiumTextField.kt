@@ -14,7 +14,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.AppTheme
 
@@ -29,7 +28,9 @@ fun PremiumTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     trailingIcon: @Composable (() -> Unit)? = null,
     singleLine: Boolean = true,
-    maxLines: Int = 1
+    maxLines: Int = 1,
+    readOnly: Boolean = false,
+    enabled: Boolean = true
 ) {
     Box(
         modifier = modifier
@@ -52,21 +53,23 @@ fun PremiumTextField(
                 tint = AppTheme.colors.textSecondary,
                 modifier = Modifier.size(24.dp).padding(top = if (singleLine) 0.dp else 4.dp)
             )
-            
+
             Spacer(modifier = Modifier.width(16.dp))
-            
+
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
                     style = AppTheme.typography.labelMedium,
                     color = AppTheme.colors.textPrimary
                 )
-                
+
                 Spacer(modifier = Modifier.height(4.dp))
-                
+
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
+                    readOnly = readOnly,
+                    enabled = enabled,
                     textStyle = AppTheme.typography.bodyLarge.copy(color = AppTheme.colors.textPrimary),
                     singleLine = singleLine,
                     maxLines = maxLines,
@@ -84,7 +87,7 @@ fun PremiumTextField(
                     }
                 )
             }
-            
+
             if (trailingIcon != null) {
                 Spacer(modifier = Modifier.width(12.dp))
                 trailingIcon()

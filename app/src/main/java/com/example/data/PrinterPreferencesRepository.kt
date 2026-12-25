@@ -23,6 +23,8 @@ class PrinterPreferencesRepository(private val context: Context) {
     private val RES_ADDRESS = stringPreferencesKey("res_address")
     private val RES_PHONE = stringPreferencesKey("res_phone")
     private val RES_GST = stringPreferencesKey("res_gst")
+    private val RES_FSSAI = stringPreferencesKey("res_fssai")
+    private val CASHIER_NAME = stringPreferencesKey("cashier_name")
     private val INVOICE_FOOTER = stringPreferencesKey("invoice_footer")
     private val THANK_YOU_MSG = stringPreferencesKey("thank_you_msg")
     private val QR_CODE_CONTENT = stringPreferencesKey("qr_code_content")
@@ -41,7 +43,7 @@ class PrinterPreferencesRepository(private val context: Context) {
     private val PRINT_CUSTOMER_PHONE = booleanPreferencesKey("print_customer_phone")
     
     // Flows - Core
-    val printCustomerCopyFlow: Flow<Boolean> = dataStore.data.map { it[PRINT_CUSTOMER_COPY] ?: false }
+    val printCustomerCopyFlow: Flow<Boolean> = dataStore.data.map { it[PRINT_CUSTOMER_COPY] ?: true }
     val printKitchenCopyFlow: Flow<Boolean> = dataStore.data.map { it[PRINT_KITCHEN_COPY] ?: false }
     val openDrawerFlow: Flow<Boolean> = dataStore.data.map { it[OPEN_DRAWER] ?: false }
     val paperSizeFlow: Flow<Int> = dataStore.data.map { it[PAPER_SIZE] ?: 58 }
@@ -51,6 +53,8 @@ class PrinterPreferencesRepository(private val context: Context) {
     val resAddressFlow: Flow<String> = dataStore.data.map { it[RES_ADDRESS] ?: "" }
     val resPhoneFlow: Flow<String> = dataStore.data.map { it[RES_PHONE] ?: "" }
     val resGstFlow: Flow<String> = dataStore.data.map { it[RES_GST] ?: "" }
+    val resFssaiFlow: Flow<String> = dataStore.data.map { it[RES_FSSAI] ?: "" }
+    val cashierNameFlow: Flow<String> = dataStore.data.map { it[CASHIER_NAME] ?: "Manager" }
     val invoiceFooterFlow: Flow<String> = dataStore.data.map { it[INVOICE_FOOTER] ?: "" }
     val thankYouMsgFlow: Flow<String> = dataStore.data.map { it[THANK_YOU_MSG] ?: "Thank you for visiting!" }
     val qrCodeContentFlow: Flow<String> = dataStore.data.map { it[QR_CODE_CONTENT] ?: "" }
@@ -79,6 +83,8 @@ class PrinterPreferencesRepository(private val context: Context) {
     suspend fun setResAddress(v: String) { dataStore.edit { it[RES_ADDRESS] = v } }
     suspend fun setResPhone(v: String) { dataStore.edit { it[RES_PHONE] = v } }
     suspend fun setResGst(v: String) { dataStore.edit { it[RES_GST] = v } }
+    suspend fun setResFssai(v: String) { dataStore.edit { it[RES_FSSAI] = v } }
+    suspend fun setCashierName(v: String) { dataStore.edit { it[CASHIER_NAME] = v } }
     suspend fun setInvoiceFooter(v: String) { dataStore.edit { it[INVOICE_FOOTER] = v } }
     suspend fun setThankYouMsg(v: String) { dataStore.edit { it[THANK_YOU_MSG] = v } }
     suspend fun setQrCodeContent(v: String) { dataStore.edit { it[QR_CODE_CONTENT] = v } }

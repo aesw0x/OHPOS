@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.alpha
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -29,7 +29,7 @@ fun AppListItem(
     statusColor: Color? = null,
     onClick: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
-    isPendingDeletion: Boolean = false
+    isCancelled: Boolean = false
 ) {
     Box(
         modifier = modifier
@@ -48,7 +48,7 @@ fun AppListItem(
                 onClick = { onClick?.invoke() }
             )
             .padding(16.dp)
-            .alpha(if (isPendingDeletion) 0.65f else 1f)
+            .alpha(if (isCancelled) 0.6f else 1f)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -84,12 +84,12 @@ fun AppListItem(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isPendingDeletion) {
+                    if (isCancelled) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Pending Deletion",
-                            tint = AppTheme.colors.textSecondary,
+                            imageVector = Icons.Rounded.Cancel,
+                            contentDescription = "Cancelled",
+                            tint = Color(0xFFE57373),
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -105,18 +105,18 @@ fun AppListItem(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     
-                    if (isPendingDeletion) {
+                    if (isCancelled) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
                                 .clip(AppTheme.radius.sm)
-                                .background(AppTheme.colors.textSecondary.copy(alpha = 0.15f))
+                                .background(Color(0xFFE57373).copy(alpha = 0.15f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "Pending Deletion",
+                                text = "Cancelled",
                                 style = AppTheme.typography.labelMedium,
-                                color = AppTheme.colors.textSecondary,
+                                color = Color(0xFFE57373),
                                 maxLines = 1,
                                 softWrap = false
                             )

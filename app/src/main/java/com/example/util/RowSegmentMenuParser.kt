@@ -1,27 +1,4 @@
-/**
- * Row/segment-based menu parser.
- *
- * Replaces naive "flatten to one string" and naive "cluster by left-x into
- * columns" approaches, both of which break when an item's name and its own
- * price are separated by a gap wide enough to look like a column boundary
- * (confirmed on the actual "Oasis Hub" cold menu: name-to-price gap is
- * ~21% of page width, similar magnitude to the real left/right column gap).
- *
- * Strategy:
- *  1. Flatten ML Kit's Text result into individual Line boxes (with rects).
- *  2. Group lines into ROWS by vertical (y) proximity — this naturally keeps
- *     a name and its own price together if they're the same physical row,
- *     regardless of horizontal distance between them.
- *  3. Within each row, split into SEGMENTS using horizontal gaps — this is
- *     what actually separates a left-column pair from a right-column pair
- *     that happen to sit on the same row.
- *  4. Each segment is parsed as one candidate item (name + trailing price)
- *     using the existing price regex. A segment with no price and short
- *     text becomes a category header, remembered per horizontal position
- *     bucket so later rows in the same horizontal region inherit it.
- */
-
-package com.example.util // adjust package to match your project
+package com.example.util
 
 import com.google.mlkit.vision.text.Text
 import kotlin.math.abs
@@ -45,26 +22,35 @@ data class ParsedMenuItem(
 
 object RowSegmentMenuParser {
 
-    // Existing price-matching regex, tolerant of common OCR misreads of ₹
-    // (observed as %, =, ~, ™ in real OCR output on this menu).
-    private val pricePattern = Regex(
-        """^(.*?)(?:[\s.\-,]*(?:Rs\.?|₹|INR|\$|%|=|~|™)?\s*[.\-,]*\s*)(\d+(?:\.\d{1,2})?)\s*$"""
+    // Linear-time trailing price regex supporting optional currency symbol and comma-grouped numbers.
+    private val trailingPriceRegex = Regex(
+        """(?:^|[\s.\-,]+)(?:Rs\.?|₹|INR|\$|%|=|~|™)?\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)\s*$""",
+        RegexOption.IGNORE_CASE
     )
 
-    // A line with no digits and reasonably short is a category-header candidate.
+    private val standalonePriceRegex = Regex(
+        """^(?:Rs\.?|₹|INR|\$|%|=|~|™)?\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun looksLikeCategoryCandidate(text: String): Boolean {
         val trimmed = text.trim()
         return trimmed.length in 2..40 && !trimmed.contains(Regex("""\d"""))
     }
 
-    /**
-     * @param visionText the raw ML Kit Text result for one page/image
-     * @param pageWidthPx width of the source bitmap in pixels (needed to
-     *   scale the horizontal-gap threshold correctly across different
-     *   image resolutions)
-     */
+    private fun extractNameAndPrice(text: String): Pair<String, Double>? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || !trimmed.last().isDigit()) return null
+        val match = trailingPriceRegex.find(trimmed) ?: return null
+        val rawName = trimmed.substring(0, match.range.first)
+            .trim()
+            .trim('.', '-', ',', ':', ';', ' ')
+        val price = match.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
+        if (rawName.length <= 1 || price <= 0.0) return null
+        return rawName to price
+    }
+
     fun parse(visionText: Text, pageWidthPx: Int): List<ParsedMenuItem> {
-        // Step 1: flatten to line boxes, dropping anything without a bounding box.
         val lines = mutableListOf<OcrLineBox>()
         for (block in visionText.textBlocks) {
             for (line in block.lines) {
@@ -74,9 +60,13 @@ object RowSegmentMenuParser {
                 lines.add(OcrLineBox(t, box.left, box.top, box.right, box.bottom))
             }
         }
+        return parseBoxes(lines, pageWidthPx)
+    }
+
+    fun parseBoxes(lines: List<OcrLineBox>, pageWidthPx: Int): List<ParsedMenuItem> {
+        val safePageWidth = pageWidthPx.coerceAtLeast(1)
         if (lines.isEmpty()) return emptyList()
 
-        // Step 2: group into rows by vertical proximity.
         val sortedByY = lines.sortedBy { it.centerY }
         val avgHeight = sortedByY.map { it.height }.average().takeIf { it > 0 } ?: 20.0
         val rowTolerance = (avgHeight * 0.6).toInt().coerceAtLeast(6)
@@ -91,26 +81,12 @@ object RowSegmentMenuParser {
             }
         }
 
-        // Step 3: within each row, split into segments by horizontal gap.
-        // Gap threshold: a genuine column break is a large fraction of page
-        // width. Tune this constant against real menus; 12% worked against
-        // the sample "Oasis Hub" menu's column gap without splitting a
-        // single item's internal name-price gap incorrectly IF step 4
-        // still re-merges same-segment name+price via the price regex.
-        //
-        // NOTE: because we group by ROW first (not by column first), a wide
-        // name-to-price gap on a single-column row does NOT cause a false
-        // column split in practice — the segment splitting below only
-        // matters for telling a left-pair apart from a right-pair on the
-        // SAME row. If your menu has three-plus columns, this generalizes
-        // automatically since it's gap-based, not fixed-count.
-        val gapThresholdPx = (pageWidthPx * 0.12).toInt()
+        val gapThresholdPx = (safePageWidth * 0.12).toInt()
+        val columnSplitX = (safePageWidth * 0.45).toInt()
 
-        val categoryByBucket = mutableMapOf<Int, String>()
+        val categoryByCol = mutableMapOf<Int, String>()
+        var lastGlobalCategory = "Uncategorized"
         val results = mutableListOf<ParsedMenuItem>()
-        // Bucket width for remembering "which horizontal region a category
-        // belongs to" — coarse, just needs to distinguish left vs right etc.
-        val bucketWidth = (pageWidthPx / 4).coerceAtLeast(1)
 
         for (row in rows) {
             val sortedByX = row.sortedBy { it.left }
@@ -124,29 +100,49 @@ object RowSegmentMenuParser {
                 }
             }
 
-            for (seg in segments) {
+            // Re-merge adjacent [text-only] + [price-only] segments separated by wide horizontal whitespace
+            val mergedSegments = mutableListOf<MutableList<OcrLineBox>>()
+            var idx = 0
+            while (idx < segments.size) {
+                val current = segments[idx]
+                if (idx + 1 < segments.size) {
+                    val nextText = segments[idx + 1].joinToString(" ") { it.text }.trim()
+                    val currentText = current.joinToString(" ") { it.text }.trim()
+                    if (standalonePriceRegex.matches(nextText) && !standalonePriceRegex.matches(currentText)) {
+                        current.addAll(segments[idx + 1])
+                        mergedSegments.add(current)
+                        idx += 2
+                        continue
+                    }
+                }
+                mergedSegments.add(current)
+                idx++
+            }
+
+            for (seg in mergedSegments) {
                 val segText = seg.joinToString(" ") { it.text }.trim()
                 val segLeft = seg.first().left
                 val segRight = seg.last().right
-                val segCenterX = (segLeft + segRight) / 2
-                val bucket = segCenterX / bucketWidth
+                val col = if (segLeft < columnSplitX) 0 else 1
 
-                val match = pricePattern.find(segText)
-                if (match != null) {
-                    val rawName = match.groupValues[1].trim().trim('.', '-', ',', ' ')
-                    val price = match.groupValues[2].toDoubleOrNull()
-                    if (price != null && rawName.isNotEmpty() && rawName.length > 1) {
-                        // Real item: name + price found together in one segment.
-                        val category = categoryByBucket[bucket] ?: "Uncategorized"
-                        results.add(ParsedMenuItem(rawName, price, category))
-                    }
-                    // If rawName is empty or length <= 1 (e.g. a stray glyph),
-                    // this segment is likely OCR noise, not a real item —
-                    // skip rather than saving a garbage "F"-style name.
+                val parsed = extractNameAndPrice(segText)
+                if (parsed != null) {
+                    val (rawName, price) = parsed
+                    val category = categoryByCol[col] ?: lastGlobalCategory
+                    results.add(ParsedMenuItem(rawName, price, category))
                 } else if (looksLikeCategoryCandidate(segText)) {
-                    categoryByBucket[bucket] = segText
+                    val isCentered = segLeft < safePageWidth * 0.35 && segRight > safePageWidth * 0.65
+                    if (isCentered) {
+                        lastGlobalCategory = segText
+                        categoryByCol[0] = segText
+                        categoryByCol[1] = segText
+                    } else {
+                        categoryByCol[col] = segText
+                        if (mergedSegments.size == 1) {
+                            lastGlobalCategory = segText
+                        }
+                    }
                 }
-                // else: unmatched noise segment, ignored.
             }
         }
 

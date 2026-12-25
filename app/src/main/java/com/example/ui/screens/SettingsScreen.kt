@@ -9,6 +9,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
@@ -28,10 +30,8 @@ import com.example.ui.components.AppTopBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.liftClickable
 import com.example.ui.theme.AppTheme
-import com.example.util.PinManager
-import com.example.ui.components.PinEntryDialog
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material.icons.rounded.Lock
+import kotlinx.coroutines.flow.first
 
 data class SettingItemData(
     val title: String,
@@ -54,13 +54,15 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onNavigateToPrinters: () -> Unit = {},
     onNavigateToReceiptLayout: () -> Unit = {},
-    onNavigateToAutoBackup: () -> Unit = {}
+    onNavigateToAutoBackup: () -> Unit = {},
+    onNavigateToInvoiceNumbering: () -> Unit = {},
+    openExportReports: Boolean = false,
+    onExportReportsHandled: () -> Unit = {},
+    onRunSetupWizard: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    
+
     val context = LocalContext.current
-    val pinManager = remember { PinManager(context) }
-    var showPinSetup by remember { mutableStateOf(false) }
     var showPaperSizeSheet by remember { mutableStateOf(false) }
     val prefRepo = remember { com.example.data.PrinterPreferencesRepository(context) }
     val currentPaperSize by prefRepo.paperSizeFlow.collectAsState(initial = 58)
@@ -92,10 +94,17 @@ fun SettingsScreen(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            scope.launch {
-                dailyClosingPrefRepo.setExportFolderUri(uri.toString())
-                Toast.makeText(context, "Export folder updated", Toast.LENGTH_SHORT).show()
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                scope.launch {
+                    dailyClosingPrefRepo.setExportFolderUri(uri.toString())
+                    Toast.makeText(context, "Export folder updated", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: SecurityException) {
+                Toast.makeText(context, "Selected folder does not support persistent access.", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -105,7 +114,6 @@ fun SettingsScreen(
     val notifyBackupSuccess by notifPrefsRepo.backupSuccessEnabled.collectAsState(initial = true)
     val notifyBackupFailure by notifPrefsRepo.backupFailureEnabled.collectAsState(initial = true)
     val notifyPrinterFailure by notifPrefsRepo.printerFailureEnabled.collectAsState(initial = true)
-    val notifyDeletionRequest by notifPrefsRepo.deletionRequestEnabled.collectAsState(initial = true)
 
     // GST Configuration
     val gstPrefRepo = remember { com.example.data.GstPreferencesRepository(context) }
@@ -114,6 +122,27 @@ fun SettingsScreen(
     val restaurantGstInclusive by gstPrefRepo.restaurantGstInclusive.collectAsState(initial = false)
     val deliveryGstInclusive by gstPrefRepo.deliveryGstInclusive.collectAsState(initial = false)
     var showGstConfigDialog by remember { mutableStateOf(false) }
+
+    // Invoice Numbering Configuration
+    val invoiceNumberPrefRepo = remember { com.example.data.InvoiceNumberPreferencesRepository(context) }
+    val invoiceNumberConfig by invoiceNumberPrefRepo.configFlow.collectAsState(initial = com.example.data.InvoiceNumberConfig())
+    LaunchedEffect(Unit) {
+        com.example.util.InvoiceNumberGenerator.applyScheduledRolloverIfDue(invoiceNumberPrefRepo)
+    }
+    val invoiceNumberSubtitle = remember(invoiceNumberConfig) {
+        val sampleNow = com.example.util.InvoiceNumberGenerator.formatNumber(
+            format = invoiceNumberConfig.activeFormat,
+            sequence = 1,
+            timestampMs = System.currentTimeMillis(),
+            prefix = invoiceNumberConfig.customPrefix
+        )
+        if (invoiceNumberConfig.scheduledNextFyEnabled && invoiceNumberConfig.scheduledEffectiveFyStartYear > 0) {
+            val fyLabel = com.example.util.InvoiceNumberGenerator.formatFinancialYearLabel(invoiceNumberConfig.scheduledEffectiveFyStartYear)
+            "$sampleNow • Next $fyLabel: ${invoiceNumberConfig.scheduledNextFyFormat.displayName}"
+        } else {
+            "${invoiceNumberConfig.activeFormat.displayName} ($sampleNow)"
+        }
+    }
 
     // POST_NOTIFICATIONS permission launcher (Android 13+)
     val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -191,7 +220,6 @@ fun SettingsScreen(
     val isImportingPdf by billingViewModel.isImportingPdf.collectAsState()
     val importError by billingViewModel.importError.collectAsState()
     val menuItems by billingViewModel.allMenuItems.collectAsState()
-    val allBills by reportsViewModel.allBills.collectAsState()
     val resName by prefRepo.resNameFlow.collectAsState(initial = "OH POS")
     
     LaunchedEffect(importError) {
@@ -214,10 +242,12 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 try {
-                    val gson = com.google.gson.GsonBuilder().setPrettyPrinting().create()
-                    val jsonString = gson.toJson(menuItems)
-                    context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        outputStream.write(jsonString.toByteArray())
+                    withContext(Dispatchers.IO) {
+                        val gson = com.google.gson.GsonBuilder().setPrettyPrinting().create()
+                        val jsonString = gson.toJson(menuItems)
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { outputStream ->
+                            outputStream.write(jsonString.toByteArray())
+                        } ?: throw Exception("Could not open destination file.")
                     }
                     showMenuExportSuccess = true
                 } catch (e: Exception) {
@@ -230,20 +260,35 @@ fun SettingsScreen(
     var showExportReportsDialog by remember { mutableStateOf(false) }
     var selectedReportFilter by remember { mutableStateOf("Today's Report") }
     var showReportExportSuccess by remember { mutableStateOf(false) }
-    
+
+    LaunchedEffect(openExportReports) {
+        if (openExportReports) {
+            showExportReportsDialog = true
+            onExportReportsHandled()
+        }
+    }
+
     val exportReportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         if (uri != null) {
             scope.launch {
                 try {
-                    context.contentResolver.openOutputStream(uri)?.let { outputStream ->
-                        val success = reportsViewModel.generateCustomReport(context, outputStream, selectedReportFilter, resName)
-                        if (success) {
-                            showReportExportSuccess = true
-                        } else {
-                            Toast.makeText(context, "Report generation failed.", Toast.LENGTH_LONG).show()
+                    val success = withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { outputStream ->
+                            reportsViewModel.generateCustomReport(context, outputStream, selectedReportFilter, resName)
+                        } ?: false
+                    }
+                    if (success) {
+                        showReportExportSuccess = true
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)?.delete()
+                            } catch (_: Exception) {
+                            }
                         }
+                        Toast.makeText(context, "No sales data for the selected period.", Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     Toast.makeText(context, "Export failed.", Toast.LENGTH_LONG).show()
@@ -278,6 +323,12 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Receipt,
                     subtitle = "Restaurant: ${restaurantGst}%, Delivery: ${deliveryGst}%",
                     onClick = { showGstConfigDialog = true }
+                ),
+                SettingItemData(
+                    title = "Invoice Numbering",
+                    icon = Icons.Rounded.Tag,
+                    subtitle = invoiceNumberSubtitle,
+                    onClick = onNavigateToInvoiceNumbering
                 )
             )
         ),
@@ -289,7 +340,16 @@ fun SettingsScreen(
                     icon = Icons.Rounded.EventAvailable,
                     hasSwitch = true,
                     switchState = isAutoCloseEnabled,
-                    onSwitchChange = { checked -> scope.launch { dailyClosingPrefRepo.setAutoCloseEnabled(checked) } }
+                    onSwitchChange = { checked ->
+                        scope.launch {
+                            dailyClosingPrefRepo.setAutoCloseEnabled(checked)
+                            if (checked) {
+                                com.example.util.DayClosingManager.scheduleAutoClose(context)
+                            } else {
+                                com.example.util.DayClosingManager.cancelAutoClose(context)
+                            }
+                        }
+                    }
                 ),
                 SettingItemData(
                     title = "Auto-close time",
@@ -328,7 +388,9 @@ fun SettingsScreen(
             title = "Backup",
             items = listOf(
                 SettingItemData("Backup Now", Icons.Rounded.Backup, onClick = { createBackupLauncher.launch("OH_POS_Backup_${java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US).format(java.util.Date())}.zip") }),
-                SettingItemData("Restore Backup", Icons.Rounded.SettingsBackupRestore, onClick = { restoreBackupLauncher.launch(arrayOf("application/zip")) }),
+                SettingItemData("Restore Backup", Icons.Rounded.SettingsBackupRestore, onClick = {
+                    restoreBackupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                }),
                 SettingItemData(
                     title = "Automatic Backups (${if (isAutoBackupEnabled) "ON" else "OFF"})",
                     icon = Icons.Rounded.Sync,
@@ -338,11 +400,18 @@ fun SettingsScreen(
                         scope.launch {
                             autoBackupPrefsRepo.setAutoBackupEnabled(checked)
                             if (checked) {
-                                com.example.util.AutoBackupScheduler.schedule(context, backupFrequencyHours)
+                                val freqHours = autoBackupPrefsRepo.backupFrequencyHours.first()
+                                val scheduled = com.example.util.AutoBackupScheduler.scheduleIfReady(context, freqHours)
+                                val msg = if (scheduled) {
+                                    "Automatic Backup Enabled"
+                                } else {
+                                    "Automatic Backup enabled — select a backup folder"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             } else {
                                 com.example.util.AutoBackupScheduler.cancel(context)
+                                Toast.makeText(context, "Automatic Backup Disabled", Toast.LENGTH_SHORT).show()
                             }
-                            Toast.makeText(context, "Automatic Backup ${if (checked) "Enabled" else "Disabled"}", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onClick = onNavigateToAutoBackup
@@ -390,19 +459,6 @@ fun SettingsScreen(
                             notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
-                ),
-                SettingItemData(
-                    title = "Deletion Requests",
-                    icon = Icons.Rounded.DeleteSweep,
-                    hasSwitch = true,
-                    switchState = notifyDeletionRequest,
-                    onSwitchChange = { checked ->
-                        scope.launch { notifPrefsRepo.setDeletionRequestEnabled(checked) }
-                        if (checked && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-                            !com.example.util.AppNotificationManager.hasNotificationPermission(context)) {
-                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    }
                 )
             )
         ),
@@ -421,6 +477,17 @@ fun SettingsScreen(
                 SettingItemData("Export Reports", Icons.Rounded.Assessment, onClick = {
                     showExportReportsDialog = true
                 })
+            )
+        ),
+        SettingSectionData(
+            title = "Setup",
+            items = listOf(
+                SettingItemData(
+                    title = "Run Setup Wizard",
+                    icon = Icons.Rounded.AutoAwesome,
+                    subtitle = "Profile, GST, bill numbering, backup restore & printer",
+                    onClick = onRunSetupWizard
+                )
             )
         )
     )
@@ -460,6 +527,8 @@ fun SettingsScreen(
                 onQueryChange = { searchQuery = it },
                 placeholder = "Search settings...",
                 trailingIcon = if (searchQuery.isNotEmpty()) Icons.Rounded.Clear else Icons.Rounded.Search,
+                trailingContentDescription = if (searchQuery.isNotEmpty()) "Clear search" else "Search",
+                onTrailingIconClick = if (searchQuery.isNotEmpty()) { { searchQuery = "" } } else null,
                 modifier = Modifier.padding(horizontal = AppTheme.spacing.lg, vertical = AppTheme.spacing.md)
             )
             
@@ -518,18 +587,6 @@ fun SettingsScreen(
             }
         }
         
-        PinEntryDialog(
-            isVisible = showPinSetup,
-            title = if (pinManager.hasPin()) "Update PIN" else "Setup PIN",
-            subtitle = if (pinManager.hasPin()) "Enter new 4-digit PIN" else "Create a 4-digit PIN for Deletion Approvals",
-            isSetupMode = true,
-            onPinEntered = { newPin ->
-                pinManager.setPin(newPin)
-                showPinSetup = false
-            },
-            onCancel = { showPinSetup = false }
-        )
-        
         if (showGstConfigDialog) {
             var tempRestaurantGst by remember { mutableStateOf(restaurantGst.toString()) }
             var tempDeliveryGst by remember { mutableStateOf(deliveryGst.toString()) }
@@ -542,13 +599,18 @@ fun SettingsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .imePadding()
                         .padding(AppTheme.spacing.lg)
                         .clip(AppTheme.radius.xl)
                         .background(AppTheme.colors.surface)
                         .border(1.dp, AppTheme.colors.borderLight, AppTheme.radius.xl)
                         .padding(AppTheme.spacing.xl)
                 ) {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("Configure GST Rates", style = AppTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.md))
                         
@@ -605,9 +667,13 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             androidx.compose.material3.Button(
                                 onClick = {
+                                    val restGst = tempRestaurantGst.trim().toDoubleOrNull()
+                                    val delGst = tempDeliveryGst.trim().toDoubleOrNull()
+                                    if (restGst == null || restGst !in 0.0..100.0 || delGst == null || delGst !in 0.0..100.0) {
+                                        Toast.makeText(context, "Enter valid GST rates between 0 and 100.", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
                                     scope.launch {
-                                        val restGst = tempRestaurantGst.toDoubleOrNull() ?: 5.0
-                                        val delGst = tempDeliveryGst.toDoubleOrNull() ?: 5.0
                                         gstPrefRepo.setRestaurantGstPercent(restGst)
                                         gstPrefRepo.setDeliveryGstPercent(delGst)
                                         gstPrefRepo.setRestaurantGstInclusive(tempRestaurantGstInclusive)
@@ -641,7 +707,9 @@ fun SettingsScreen(
                         .padding(AppTheme.spacing.xl)
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
                     ) {
                         Text(
                             text = "Restore Backup?",
@@ -698,36 +766,46 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(56.dp)
+                                .heightIn(min = 56.dp)
                                 .clip(AppTheme.radius.md)
                                 .border(1.dp, AppTheme.colors.borderLight, AppTheme.radius.md)
                                 .liftClickable {
                                     if (!isRestoring) {
                                         isRestoring = true
                                         scope.launch {
-                                            val result = com.example.util.BackupRestoreManager.executeRestore(context, restoreUri!!)
+                                            val result = withContext(NonCancellable) {
+                                                com.example.util.BackupRestoreManager.executeRestore(context, restoreUri!!)
+                                            }
                                             isRestoring = false
                                             showRestoreDialog = false
                                             if (result.isSuccess) {
                                                 Toast.makeText(context, "Restore successful. Restarting app...", Toast.LENGTH_LONG).show()
                                                 kotlinx.coroutines.delay(1500)
+                                                val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                                                if (launchIntent != null) {
+                                                    launchIntent.addFlags(
+                                                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                                    )
+                                                    context.startActivity(launchIntent)
+                                                }
                                                 if (context is android.app.Activity) {
-                                                    val intent = context.intent
                                                     context.finish()
-                                                    context.startActivity(intent)
                                                 }
                                             } else {
                                                 Toast.makeText(context, "Restore failed: ${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     }
-                                },
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Restore Anyway",
                                 style = AppTheme.typography.titleMedium,
-                                color = AppTheme.colors.textPrimary
+                                color = AppTheme.colors.textPrimary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                         }
                         
@@ -736,17 +814,19 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(56.dp)
+                                .heightIn(min = 56.dp)
                                 .clip(AppTheme.radius.md)
                                 .liftClickable {
                                     if (!isRestoring) showRestoreDialog = false
-                                },
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Cancel",
                                 style = AppTheme.typography.titleMedium,
-                                color = AppTheme.colors.textSecondary
+                                color = AppTheme.colors.textSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                         }
                     }
@@ -799,10 +879,14 @@ fun SettingsScreen(
                         .border(1.dp, AppTheme.colors.borderLight, AppTheme.radius.xl)
                         .padding(AppTheme.spacing.xl)
                 ) {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("Export Reports", style = AppTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.md))
-                        val options = listOf("Today's Report", "Last 7 Days", "Last 30 Days", "Custom Date Range")
+                        val options = listOf("Today's Report", "Last 7 Days", "Last 30 Days", "All Time")
                         options.forEach { option ->
                             Row(
                                 modifier = Modifier
@@ -837,12 +921,17 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             androidx.compose.material3.Button(
                                 onClick = {
-                                    if (allBills.isEmpty()) {
-                                        Toast.makeText(context, "No sales data available.", Toast.LENGTH_LONG).show()
-                                    } else {
-                                        showExportReportsDialog = false
-                                        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-                                        exportReportLauncher.launch("Sales_Report_$date.pdf")
+                                    scope.launch {
+                                        val hasData = withContext(Dispatchers.IO) {
+                                            reportsViewModel.hasActiveBillsForReportFilter(selectedReportFilter)
+                                        }
+                                        if (!hasData) {
+                                            Toast.makeText(context, "No sales data for the selected period.", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            showExportReportsDialog = false
+                                            val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                                            exportReportLauncher.launch("Sales_Report_$date.pdf")
+                                        }
                                     }
                                 },
                                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = AppTheme.colors.accent)
@@ -913,7 +1002,11 @@ fun SettingsScreen(
                         .border(1.dp, AppTheme.colors.borderLight, AppTheme.radius.xl)
                         .padding(AppTheme.spacing.xl)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("Theme", style = AppTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
                         Text("Choose the application's appearance.", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
@@ -974,13 +1067,18 @@ fun SettingsScreen(
                         .border(1.dp, AppTheme.colors.borderLight, AppTheme.radius.xl)
                         .padding(AppTheme.spacing.xl)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("Accent Colour", style = AppTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
                         Text("Choose the primary accent colour.", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.xl))
                         
-                        val isDarkTheme = AppTheme.colors.background == Color(0xFF1B1B1D)
+                        val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
+                        val isDarkTheme = currentTheme == "Dark" || currentTheme == "Pure Black" || (currentTheme == "System Default" && isSystemDark)
                         val colours = listOf(
                             Triple("Monochrome", "Monochrome", if (isDarkTheme) Color(0xFFFFFFFF) else Color(0xFF1B1B1D)),
                             Triple("Graphite", "Graphite", if (isDarkTheme) Color(0xFF9B9B9E) else Color(0xFF4A4A4D)),
@@ -1041,7 +1139,11 @@ fun SettingsScreen(
                         .border(1.dp, AppTheme.colors.borderLight, AppTheme.radius.xl)
                         .padding(AppTheme.spacing.xl)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("Select Paper Size", style = AppTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
                         Text("Changing paper size adjusts receipt formatting automatically.", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)

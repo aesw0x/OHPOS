@@ -16,6 +16,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,32 +82,56 @@ fun MenuScreen(
         }
     }
 
-    var tempCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var capturedImageUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
-    var showCameraActionDialog by remember { mutableStateOf(false) }
+    var tempCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    var capturedImageUriStrs by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var showCameraActionDialog by rememberSaveable { mutableStateOf(false) }
 
     val cameraLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.TakePicture()
     ) { success ->
-        if (success && tempCameraUri != null) {
-            val newList = capturedImageUris.toMutableList()
-            newList.add(tempCameraUri!!)
-            capturedImageUris = newList
+        val pendingUri = tempCameraUriStr?.let { android.net.Uri.parse(it) }
+        if (success && pendingUri != null) {
+            capturedImageUriStrs = capturedImageUriStrs + pendingUri.toString()
             showCameraActionDialog = true
+        } else {
+            pendingUri?.let { com.example.util.CameraUtil.cleanupScanFiles(context, listOf(it)) }
+            if (capturedImageUriStrs.isNotEmpty()) {
+                showCameraActionDialog = true
+            }
+        }
+        tempCameraUriStr = null
+    }
+
+    var wasImporting by remember { mutableStateOf(false) }
+    LaunchedEffect(isImportingPdf) {
+        if (wasImporting && !isImportingPdf && !showCameraActionDialog && capturedImageUriStrs.isEmpty()) {
+            com.example.util.CameraUtil.cleanupScanFiles(context)
+        }
+        wasImporting = isImportingPdf
+    }
+
+    LaunchedEffect(categories) {
+        if (selectedCategory != "All Items" && categories.none { it.equals(selectedCategory, ignoreCase = true) }) {
+            selectedCategory = "All Items"
         }
     }
-    
+
     var itemToDelete by remember { mutableStateOf<MenuItem?>(null) }
     var showDeleteToast by remember { mutableStateOf(false) }
+    var selectedItemForAction by remember { mutableStateOf<MenuItem?>(null) }
 
-    androidx.activity.compose.BackHandler(enabled = showAddItemForm || itemToEdit != null || pdfParsedItems.isNotEmpty()) {
-        if (pdfParsedItems.isNotEmpty()) {
-            viewModel.clearPdfParsedItems()
-        } else if (formHasUnsavedChanges) {
-            showUnsavedDialog = true
-        } else {
-            showAddItemForm = false
-            itemToEdit = null
+    androidx.activity.compose.BackHandler(
+        enabled = showFabMenu || selectedItemForAction != null || showAddItemForm || itemToEdit != null || pdfParsedItems.isNotEmpty()
+    ) {
+        when {
+            showFabMenu -> showFabMenu = false
+            selectedItemForAction != null -> selectedItemForAction = null
+            pdfParsedItems.isNotEmpty() -> viewModel.clearPdfParsedItems()
+            formHasUnsavedChanges -> showUnsavedDialog = true
+            else -> {
+                showAddItemForm = false
+                itemToEdit = null
+            }
         }
     }
     
@@ -127,7 +152,6 @@ fun MenuScreen(
     val availableCategories = remember(menuItems) {
         (categories.drop(1) + menuItems.map { it.category }).distinct().filter { it.isNotBlank() }
     }
-    var selectedItemForAction by remember { mutableStateOf<MenuItem?>(null) }
     
     val filteredItems = remember(menuItems, searchQuery, selectedCategory) {
         val filtered = menuItems.filter {
@@ -140,11 +164,17 @@ fun MenuScreen(
     PremiumModalOverlay(
         isVisible = selectedItemForAction != null || showAddItemForm || showFabMenu || pdfParsedItems.isNotEmpty(),
         onDismissRequest = { 
-            if (selectedItemForAction != null) {
-                selectedItemForAction = null 
-            } else if (showAddItemForm) {
-                if (formHasUnsavedChanges) showUnsavedDialog = true
-                else showAddItemForm = false
+            when {
+                showFabMenu -> showFabMenu = false
+                selectedItemForAction != null -> selectedItemForAction = null
+                showAddItemForm -> {
+                    if (formHasUnsavedChanges) {
+                        showUnsavedDialog = true
+                    } else {
+                        showAddItemForm = false
+                        itemToEdit = null
+                    }
+                }
             }
         },
         content = {
@@ -319,18 +349,19 @@ fun MenuScreen(
                             )
                             Spacer(modifier = Modifier.height(AppTheme.spacing.md))
                             Text(
-                                text = "You have captured ${capturedImageUris.size} page(s). What would you like to do?",
+                                text = "You have captured ${capturedImageUriStrs.size} page(s). What would you like to do?",
                                 style = AppTheme.typography.bodyLarge,
                                 color = AppTheme.colors.textSecondary
                             )
                             Spacer(modifier = Modifier.height(AppTheme.spacing.xl))
-                            
+
                             com.example.ui.components.PrimaryButton(
                                 text = "Finish & Import",
                                 onClick = {
                                     showCameraActionDialog = false
-                                    viewModel.importFromImages(context, capturedImageUris)
-                                    capturedImageUris = emptyList()
+                                    val uris = capturedImageUriStrs.map { android.net.Uri.parse(it) }
+                                    capturedImageUriStrs = emptyList()
+                                    viewModel.importFromImages(context, uris)
                                 }
                             )
                             Spacer(modifier = Modifier.height(AppTheme.spacing.sm))
@@ -343,7 +374,7 @@ fun MenuScreen(
                                     .liftClickable {
                                         showCameraActionDialog = false
                                         val uri = com.example.util.CameraUtil.createImageUri(context)
-                                        tempCameraUri = uri
+                                        tempCameraUriStr = uri.toString()
                                         cameraLauncher.launch(uri)
                                     },
                                 contentAlignment = Alignment.Center
@@ -361,12 +392,14 @@ fun MenuScreen(
                                     .height(56.dp)
                                     .clip(AppTheme.radius.md)
                                     .liftClickable {
-                                        if (capturedImageUris.isNotEmpty()) {
-                                            capturedImageUris = capturedImageUris.dropLast(1)
+                                        if (capturedImageUriStrs.isNotEmpty()) {
+                                            val lastUri = android.net.Uri.parse(capturedImageUriStrs.last())
+                                            com.example.util.CameraUtil.cleanupScanFiles(context, listOf(lastUri))
+                                            capturedImageUriStrs = capturedImageUriStrs.dropLast(1)
                                         }
                                         showCameraActionDialog = false
                                         val uri = com.example.util.CameraUtil.createImageUri(context)
-                                        tempCameraUri = uri
+                                        tempCameraUriStr = uri.toString()
                                         cameraLauncher.launch(uri)
                                     },
                                 contentAlignment = Alignment.Center
@@ -375,6 +408,26 @@ fun MenuScreen(
                                     text = "Retake",
                                     style = AppTheme.typography.titleMedium,
                                     color = AppTheme.colors.textSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(AppTheme.spacing.sm))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .clip(AppTheme.radius.md)
+                                    .liftClickable {
+                                        showCameraActionDialog = false
+                                        val uris = capturedImageUriStrs.map { android.net.Uri.parse(it) }
+                                        capturedImageUriStrs = emptyList()
+                                        com.example.util.CameraUtil.cleanupScanFiles(context, uris)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Cancel",
+                                    style = AppTheme.typography.bodyMedium,
+                                    color = Color(0xFFFF4C4C)
                                 )
                             }
                         }
@@ -489,9 +542,9 @@ fun MenuScreen(
                             text = "Scan Menu with Camera",
                             onClick = {
                                 showFabMenu = false
-                                capturedImageUris = emptyList()
+                                capturedImageUriStrs = emptyList()
                                 val uri = com.example.util.CameraUtil.createImageUri(context)
-                                tempCameraUri = uri
+                                tempCameraUriStr = uri.toString()
                                 cameraLauncher.launch(uri)
                             }
                         )

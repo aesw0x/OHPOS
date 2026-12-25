@@ -2,11 +2,12 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,7 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.ui.theme.AppTheme
 
 @Composable
@@ -23,7 +24,9 @@ fun AppSearchBar(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = "Search items...",
-    trailingIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Rounded.QrCodeScanner
+    trailingIcon: ImageVector = Icons.Rounded.QrCodeScanner,
+    trailingContentDescription: String = "",
+    onTrailingIconClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -45,9 +48,9 @@ fun AppSearchBar(
             tint = AppTheme.colors.textSecondary,
             modifier = Modifier.size(AppTheme.dimensions.iconSizeMd)
         )
-        
+
         Spacer(modifier = Modifier.width(AppTheme.spacing.md))
-        
+
         Box(
             modifier = Modifier.weight(1f)
         ) {
@@ -67,14 +70,22 @@ fun AppSearchBar(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        
+
         Spacer(modifier = Modifier.width(AppTheme.spacing.md))
-        
+
         Icon(
             imageVector = trailingIcon,
-            contentDescription = "Scan Barcode",
+            contentDescription = trailingContentDescription.ifEmpty { null },
             tint = AppTheme.colors.textSecondary,
-            modifier = Modifier.size(AppTheme.dimensions.iconSizeMd)
+            modifier = Modifier
+                .size(AppTheme.dimensions.iconSizeMd)
+                .then(
+                    if (onTrailingIconClick != null) {
+                        Modifier.clickable { onTrailingIconClick() }
+                    } else {
+                        Modifier
+                    }
+                )
         )
     }
 }

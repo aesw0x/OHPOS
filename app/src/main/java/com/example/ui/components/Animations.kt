@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -35,12 +36,15 @@ fun Modifier.bouncyClickable(
     )
     val haptic = LocalHapticFeedback.current
 
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
+
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
-        .pointerInput(enabled) {
+        .pointerInput(enabled, onLongClick != null) {
             if (!enabled) return@pointerInput
             detectTapGestures(
                 onPress = {
@@ -54,11 +58,11 @@ fun Modifier.bouncyClickable(
                 onLongPress = if (onLongClick != null) {
                     {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongClick()
+                        currentOnLongClick?.invoke()
                     }
                 } else null,
                 onTap = {
-                    onClick()
+                    currentOnClick()
                 }
             )
         }
@@ -77,12 +81,15 @@ fun Modifier.liftClickable(
         label = "liftClickableScale"
     )
     val haptic = LocalHapticFeedback.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
+
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
-        .pointerInput(enabled) {
+        .pointerInput(enabled, onLongClick != null) {
             if (!enabled) return@pointerInput
             detectTapGestures(
                 onPress = {
@@ -96,11 +103,11 @@ fun Modifier.liftClickable(
                 onLongPress = if (onLongClick != null) {
                     {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongClick()
+                        currentOnLongClick?.invoke()
                     }
                 } else null,
                 onTap = {
-                    onClick()
+                    currentOnClick()
                 }
             )
         }

@@ -16,7 +16,7 @@ class AppearancePreferencesRepository(private val context: Context) {
     private val ACCENT_COLOUR = stringPreferencesKey("accent_colour") // Lavender, Blue, Emerald, Orange, Red, Pink, Cyan
 
     val themeFlow: Flow<String> = dataStore.data.map { it[THEME_PREF] ?: "Dark" }
-    val accentColourFlow: Flow<String> = dataStore.data.map { it[ACCENT_COLOUR] ?: "Lavender" }
+    val accentColourFlow: Flow<String> = dataStore.data.map { it[ACCENT_COLOUR] ?: "Monochrome" }
 
     suspend fun setThemePref(theme: String) {
         dataStore.edit { it[THEME_PREF] = theme }

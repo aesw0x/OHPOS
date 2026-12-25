@@ -1,9 +1,18 @@
 package com.example.data
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "bills")
+@Entity(
+    tableName = "bills",
+    indices = [
+        Index(value = ["invoiceNumber"], name = "index_bills_invoiceNumber"),
+        Index(value = ["timestamp"], name = "index_bills_timestamp"),
+        Index(value = ["state", "timestamp"], name = "index_bills_state_timestamp")
+    ]
+)
 data class Bill(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
@@ -17,10 +26,25 @@ data class Bill(
     val paymentMethod: String = "CASH",
     val gstAmount: Double = 0.0,
     val discountAmount: Double = 0.0,
-    val gstRatePercent: Double = 5.0
-)
+    val gstRatePercent: Double = 5.0,
+    val isGstInclusive: Boolean = false,
+    val invoiceNumber: String = ""
+) {
+    fun displayInvoiceNumber(): String = invoiceNumber.ifBlank { id.toString() }
+}
 
-@Entity(tableName = "bill_items")
+@Entity(
+    tableName = "bill_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = Bill::class,
+            parentColumns = ["id"],
+            childColumns = ["billId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["billId"])]
+)
 data class BillItem(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,

@@ -38,10 +38,11 @@ fun BarChart(
     
     var selectedIndex by remember { mutableStateOf<Int?>(null) }
     val maxSales = data.maxOfOrNull { it.sales }?.toFloat()?.coerceAtLeast(1f) ?: 1f
-    
+
     // Animation for bars
     var startAnimation by remember { mutableStateOf(false) }
     LaunchedEffect(data) {
+        selectedIndex = null
         startAnimation = false
         delay(50)
         startAnimation = true
@@ -57,11 +58,10 @@ fun BarChart(
                 .padding(top = 24.dp, bottom = 40.dp, start = 8.dp, end = 8.dp)
                 .pointerInput(data) {
                     detectTapGestures { offset ->
-                        val barWidth = size.width / data.size
-                        val index = (offset.x / barWidth).toInt()
-                        if (index in data.indices) {
-                            selectedIndex = if (selectedIndex == index) null else index
-                        }
+                        val barWidth = size.width.toFloat() / data.size
+                        if (barWidth <= 0f) return@detectTapGestures
+                        val index = (offset.x / barWidth).toInt().coerceIn(0, data.lastIndex)
+                        selectedIndex = if (selectedIndex == index) null else index
                     }
                 }
         ) {
@@ -100,7 +100,7 @@ fun BarChart(
         }
         
         // Tooltip
-        selectedIndex?.let { index ->
+        selectedIndex?.takeIf { it in data.indices }?.let { index ->
             val item = data[index]
             Box(
                 modifier = Modifier

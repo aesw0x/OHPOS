@@ -7,8 +7,8 @@ import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
+import retrofit2.http.Header
 import retrofit2.http.POST
-import retrofit2.http.Query
 
 @JsonClass(generateAdapter = true)
 data class GenerateContentRequest(
@@ -47,7 +47,7 @@ data class GenerationConfig(
 
 @JsonClass(generateAdapter = true)
 data class GenerateContentResponse(
-    val candidates: List<Candidate>
+    val candidates: List<Candidate>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -56,9 +56,9 @@ data class Candidate(
 )
 
 interface GeminiApiService {
-    @POST("v1beta/models/gemini-3.5-flash:generateContent")
+    @POST("v1beta/models/gemini-2.0-flash:generateContent")
     suspend fun generateContent(
-        @Query("key") apiKey: String,
+        @Header("x-goog-api-key") apiKey: String,
         @Body request: GenerateContentRequest
     ): GenerateContentResponse
 }

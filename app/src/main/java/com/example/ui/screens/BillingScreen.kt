@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -67,6 +68,7 @@ fun BillingScreen(
     val menuItems by viewModel.activeMenuItems.collectAsState()
     val cart by viewModel.cart.collectAsState()
     val printEvent by viewModel.printEvent.collectAsState()
+    val isCheckingOut by viewModel.isCheckingOut.collectAsState()
     val defaultPrinter by viewModel.defaultPrinter.collectAsState()
     val printerStatuses by com.example.util.PrinterStatusMonitor.statuses.collectAsState()
     val defaultPrinterStatus = defaultPrinter?.id?.let { printerStatuses[it] }?.state ?: com.example.util.PrinterState.DISCONNECTED
@@ -117,26 +119,25 @@ fun BillingScreen(
         } 
     }
 
-    val targetGst = remember(currentGstInclusive, isGstEnabled, subtotal, currentGstRate) {
-        if (currentGstInclusive) {
-            val rawGst = subtotal - (subtotal / (1 + currentGstRate / 100.0))
-            val cgstRounded = Math.round(rawGst / 2.0).toFloat()
-            val sgstRounded = Math.round(rawGst / 2.0).toFloat()
-            cgstRounded + sgstRounded
-        } else if (isGstEnabled) {
-            val rawGst = subtotal * (currentGstRate / 100.0)
-            val cgstRounded = Math.round(rawGst / 2.0).toFloat()
-            val sgstRounded = Math.round(rawGst / 2.0).toFloat()
-            cgstRounded + sgstRounded
-        } else 0f
+    val taxBreakdown = remember(currentGstInclusive, isGstEnabled, subtotal, currentGstRate) {
+        com.example.util.GstCalculator.calculate(
+            subtotal = subtotal,
+            gstRatePercent = currentGstRate,
+            isGstEnabled = isGstEnabled,
+            isInclusive = currentGstInclusive
+        )
     }
 
     val animatedGst by animateFloatAsState(
-        targetValue = targetGst,
+        targetValue = taxBreakdown.totalGst.toFloat(),
         animationSpec = spring(dampingRatio = 0.76f, stiffness = 180f),
         label = "gst"
     )
-    val animatedTotal = if (currentGstInclusive) Math.round(subtotal.toDouble()).toFloat() else Math.round(subtotal.toDouble() + animatedGst.toDouble()).toFloat()
+    val animatedTotal by animateFloatAsState(
+        targetValue = taxBreakdown.grandTotal.toFloat(),
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = 180f),
+        label = "total"
+    )
 
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
@@ -171,8 +172,9 @@ fun BillingScreen(
                                 }
                                 val statusText = when (defaultPrinterStatus) {
                                     com.example.util.PrinterState.CONNECTED -> "Printer Ready"
+                                    com.example.util.PrinterState.STANDBY -> "Printer Ready"
                                     com.example.util.PrinterState.OFFLINE, com.example.util.PrinterState.DISCONNECTED -> "Printer Offline"
-                                    else -> "Connecting..."
+                                    com.example.util.PrinterState.CONNECTING -> "Connecting..."
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
@@ -217,7 +219,16 @@ fun BillingScreen(
                     SegmentedControl(
                         items = listOf("Restaurant", "Delivery"),
                         selectedIndex = selectedOrderType,
-                        onItemSelected = { selectedOrderType = it },
+                        onItemSelected = { newType ->
+                            selectedOrderType = newType
+                            if (newType == 1) {
+                                val removed = viewModel.pruneCartForOrderType(newType)
+                                if (removed > 0) {
+                                    toastMessage = "$removed dine-in item(s) removed for Delivery"
+                                    showToast = true
+                                }
+                            }
+                        },
                         modifier = Modifier.padding(horizontal = AppTheme.spacing.lg)
                     )
                 }
@@ -286,169 +297,192 @@ fun BillingScreen(
                             ) {
                                 items(cart) { cartItem ->
                                     Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(AppTheme.radius.sm)
-                                            .background(AppTheme.colors.surfaceLighter),
-                                        contentAlignment = Alignment.Center
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ShoppingCart,
-                                            contentDescription = null,
-                                            tint = AppTheme.colors.textSecondary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    
-                                    Column(modifier = Modifier.weight(1f)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(AppTheme.radius.sm)
+                                                .background(AppTheme.colors.surfaceLighter),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ShoppingCart,
+                                                contentDescription = null,
+                                                tint = AppTheme.colors.textSecondary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(12.dp))
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = cartItem.menuItem.name,
+                                                style = AppTheme.typography.bodyMedium,
+                                                color = AppTheme.colors.textPrimary
+                                            )
+                                            val itemPrice = if (selectedOrderType == 1 && cartItem.menuItem.deliveryPrice != null) cartItem.menuItem.deliveryPrice else cartItem.menuItem.price
+                                            Text(
+                                                text = "${cartItem.quantity} x " + com.example.util.CurrencyFormatter.format(itemPrice),
+                                                style = AppTheme.typography.labelMedium,
+                                                color = AppTheme.colors.textSecondary
+                                            )
+                                        }
+
+                                        val itemTotal = cartItem.quantity * (if (selectedOrderType == 1 && cartItem.menuItem.deliveryPrice != null) cartItem.menuItem.deliveryPrice else cartItem.menuItem.price)
                                         Text(
-                                            text = cartItem.menuItem.name,
-                                            style = AppTheme.typography.bodyMedium,
+                                            text = com.example.util.CurrencyFormatter.format(itemTotal),
+                                            style = AppTheme.typography.titleMedium,
                                             color = AppTheme.colors.textPrimary
                                         )
-                                        val itemPrice = if (selectedOrderType == 1 && cartItem.menuItem.deliveryPrice != null) cartItem.menuItem.deliveryPrice else cartItem.menuItem.price
-                                        Text(
-                                            text = "${cartItem.quantity} x " + com.example.util.CurrencyFormatter.format(itemPrice),
-                                            style = AppTheme.typography.labelMedium,
-                                            color = AppTheme.colors.textSecondary
-                                        )
-                                    }
-                                    
-                                    val itemTotal = cartItem.quantity * (if (selectedOrderType == 1 && cartItem.menuItem.deliveryPrice != null) cartItem.menuItem.deliveryPrice else cartItem.menuItem.price)
-                                    Text(
-                                        text = com.example.util.CurrencyFormatter.format(itemTotal),
-                                        style = AppTheme.typography.titleMedium,
-                                        color = AppTheme.colors.textPrimary
-                                    )
-                                    
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(AppTheme.colors.surfaceLighter)
-                                            .bouncyClickable { viewModel.updateQuantity(cartItem.menuItem.id, -1) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Remove,
-                                            contentDescription = "Remove",
-                                            tint = AppTheme.colors.textSecondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            }
-                            
-                            Spacer(modifier = Modifier.height(16.dp))
-                            
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(Color.White.copy(alpha = 0.1f))
-                            )
-                            
-                            Spacer(modifier = Modifier.height(16.dp))
 
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (currentGstInclusive) "Taxable Amount" else "Subtotal",
-                                    style = AppTheme.typography.bodyLarge,
-                                    color = AppTheme.colors.textSecondary
-                                )
-                                Text(
-                                    text = com.example.util.CurrencyFormatter.format(if (currentGstInclusive) subtotal - animatedGst.toDouble() else subtotal),
-                                    style = AppTheme.typography.titleMedium,
-                                    color = AppTheme.colors.textPrimary
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "Total GST (${currentGstRate}%)",
-                                        style = AppTheme.typography.bodyLarge,
-                                        color = AppTheme.colors.textSecondary
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Switch(
-                                        checked = if (currentGstInclusive) true else isGstEnabled,
-                                        onCheckedChange = { if (!currentGstInclusive) isGstEnabled = it },
-                                        enabled = !currentGstInclusive,
-                                        modifier = Modifier.scale(0.8f),
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = AppTheme.colors.background,
-                                            checkedTrackColor = AppTheme.colors.accent,
-                                            uncheckedThumbColor = AppTheme.colors.textSecondary,
-                                            uncheckedTrackColor = AppTheme.colors.surfaceLighter,
-                                            uncheckedBorderColor = AppTheme.colors.borderLight,
-                                            disabledCheckedThumbColor = AppTheme.colors.background.copy(alpha = 0.5f),
-                                            disabledCheckedTrackColor = AppTheme.colors.accent.copy(alpha = 0.5f)
+                                        Spacer(modifier = Modifier.width(12.dp))
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(AppTheme.colors.surfaceLighter)
+                                                .bouncyClickable { viewModel.updateQuantity(cartItem.menuItem.id, -1) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Remove,
+                                                contentDescription = "Remove",
+                                                tint = AppTheme.colors.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                item(key = "cart_tax_breakdown") {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(1.dp)
+                                                .background(Color.White.copy(alpha = 0.1f))
                                         )
-                                    )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (currentGstInclusive) "Taxable Amount" else "Subtotal",
+                                                style = AppTheme.typography.bodyLarge,
+                                                color = AppTheme.colors.textSecondary
+                                            )
+                                            Text(
+                                                text = com.example.util.CurrencyFormatter.format(taxBreakdown.taxableAmount),
+                                                style = AppTheme.typography.titleMedium,
+                                                color = AppTheme.colors.textPrimary
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Total GST (${currentGstRate}%)",
+                                                    style = AppTheme.typography.bodyLarge,
+                                                    color = AppTheme.colors.textSecondary,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Switch(
+                                                    checked = if (currentGstInclusive) true else isGstEnabled,
+                                                    onCheckedChange = { if (!currentGstInclusive) isGstEnabled = it },
+                                                    enabled = !currentGstInclusive,
+                                                    modifier = Modifier.scale(0.8f),
+                                                    colors = SwitchDefaults.colors(
+                                                        checkedThumbColor = AppTheme.colors.background,
+                                                        checkedTrackColor = AppTheme.colors.accent,
+                                                        uncheckedThumbColor = AppTheme.colors.textSecondary,
+                                                        uncheckedTrackColor = AppTheme.colors.surfaceLighter,
+                                                        uncheckedBorderColor = AppTheme.colors.borderLight,
+                                                        disabledCheckedThumbColor = AppTheme.colors.background.copy(alpha = 0.5f),
+                                                        disabledCheckedTrackColor = AppTheme.colors.accent.copy(alpha = 0.5f)
+                                                    )
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = com.example.util.CurrencyFormatter.format(animatedGst),
+                                                style = AppTheme.typography.titleMedium,
+                                                color = AppTheme.colors.textPrimary
+                                            )
+                                        }
+                                        if (taxBreakdown.totalGst > 0) {
+                                            val halfRate = currentGstRate / 2.0
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "  └ CGST ($halfRate%)",
+                                                    style = AppTheme.typography.bodyMedium,
+                                                    color = AppTheme.colors.textSecondary
+                                                )
+                                                Text(
+                                                    text = com.example.util.CurrencyFormatter.format(taxBreakdown.cgst),
+                                                    style = AppTheme.typography.bodyMedium,
+                                                    color = AppTheme.colors.textPrimary
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "  └ SGST ($halfRate%)",
+                                                    style = AppTheme.typography.bodyMedium,
+                                                    color = AppTheme.colors.textSecondary
+                                                )
+                                                Text(
+                                                    text = com.example.util.CurrencyFormatter.format(taxBreakdown.sgst),
+                                                    style = AppTheme.typography.bodyMedium,
+                                                    color = AppTheme.colors.textPrimary
+                                                )
+                                            }
+                                        }
+                                        if (kotlin.math.abs(taxBreakdown.roundOff) >= 0.005) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Round Off",
+                                                    style = AppTheme.typography.bodyMedium,
+                                                    color = AppTheme.colors.textSecondary
+                                                )
+                                                Text(
+                                                    text = com.example.util.CurrencyFormatter.formatSigned(taxBreakdown.roundOff),
+                                                    style = AppTheme.typography.bodyMedium,
+                                                    color = AppTheme.colors.textPrimary
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                Text(
-                                    text = com.example.util.CurrencyFormatter.format(animatedGst),
-                                    style = AppTheme.typography.titleMedium,
-                                    color = AppTheme.colors.textPrimary
-                                )
                             }
-                            if (animatedGst > 0) {
-                                val halfRate = currentGstRate / 2.0
-                                val halfGst = animatedGst / 2.0
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "  └ CGST ($halfRate%)",
-                                        style = AppTheme.typography.bodyMedium,
-                                        color = AppTheme.colors.textSecondary
-                                    )
-                                    Text(
-                                        text = com.example.util.CurrencyFormatter.format(halfGst),
-                                        style = AppTheme.typography.bodyMedium,
-                                        color = AppTheme.colors.textPrimary
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "  └ SGST ($halfRate%)",
-                                        style = AppTheme.typography.bodyMedium,
-                                        color = AppTheme.colors.textSecondary
-                                    )
-                                    Text(
-                                        text = com.example.util.CurrencyFormatter.format(halfGst),
-                                        style = AppTheme.typography.bodyMedium,
-                                        color = AppTheme.colors.textPrimary
-                                    )
-                                }
-                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -466,16 +500,22 @@ fun BillingScreen(
                                 )
                             }
 
-                            
+                            Spacer(modifier = Modifier.height(12.dp))
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(56.dp)
+                                    .heightIn(min = 56.dp)
                                     .clip(AppTheme.radius.md)
-                                    .background(AppTheme.colors.accent)
-                                    .bouncyClickable {
-                                        viewModel.checkout(selectedOrderType, isGstEnabled)
-                                    },
+                                    .background(if (isCheckingOut) AppTheme.colors.accent.copy(alpha = 0.5f) else AppTheme.colors.accent)
+                                    .then(
+                                        if (!isCheckingOut) {
+                                            Modifier.bouncyClickable {
+                                                viewModel.checkout(selectedOrderType, isGstEnabled)
+                                            }
+                                        } else Modifier
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -489,11 +529,12 @@ fun BillingScreen(
                                     Text(
                                         text = "Save & Print",
                                         style = AppTheme.typography.labelMedium,
-                                        color = AppTheme.colors.iconDark
+                                        color = AppTheme.colors.iconDark,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                        }
                         }
                     }
                     
@@ -559,7 +600,7 @@ fun BillingScreen(
                         
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = com.example.util.CurrencyFormatter.format(subtotal),
+                                text = com.example.util.CurrencyFormatter.format(taxBreakdown.grandTotal),
                                 style = AppTheme.typography.titleMedium,
                                 color = AppTheme.colors.textPrimary
                             )
@@ -702,10 +743,18 @@ fun BillingScreen(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = "Print Successful",
+                                text = event.message,
                                 style = AppTheme.typography.titleLarge,
                                 color = AppTheme.colors.textPrimary
                             )
+                            if (event.invoiceNumber.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Invoice #${event.invoiceNumber}",
+                                    style = AppTheme.typography.bodyMedium,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                            }
                             Spacer(modifier = Modifier.height(24.dp))
                             com.example.ui.components.PrimaryButton(
                                 text = "OK",
@@ -728,7 +777,11 @@ fun BillingScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "This order has been saved successfully.\nYou can reprint it later from Order History.",
+                                text = buildString {
+                                    if (event.invoiceNumber.isNotBlank()) append("Invoice #${event.invoiceNumber} saved.\n")
+                                    else append("This order has been saved successfully.\n")
+                                    append("You can reprint it later from Order History.")
+                                },
                                 style = AppTheme.typography.bodyMedium,
                                 color = AppTheme.colors.textSecondary,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -755,7 +808,11 @@ fun BillingScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Bill saved. Please connect a printer in settings.",
+                                text = buildString {
+                                    if (event.invoiceNumber.isNotBlank()) append("Invoice #${event.invoiceNumber} saved.\n")
+                                    else append("Bill saved. ")
+                                    append("Please connect a printer in settings.")
+                                },
                                 style = AppTheme.typography.bodyMedium,
                                 color = AppTheme.colors.textSecondary,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -780,27 +837,27 @@ fun BillingScreen(
                                 style = AppTheme.typography.titleLarge,
                                 color = AppTheme.colors.textPrimary
                             )
+                            if (event.invoiceNumber.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Invoice #${event.invoiceNumber}",
+                                    style = AppTheme.typography.bodyMedium,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                            }
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Reason: ${event.message}",
+                                text = "Reason: ${event.message.ifBlank { "Unable to reach printer." }}",
                                 style = AppTheme.typography.bodyMedium,
                                 color = AppTheme.colors.textSecondary,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(24.dp))
-                            Row(modifier = Modifier.fillMaxWidth()) {
-                                com.example.ui.components.PrimaryButton(containerColor = AppTheme.colors.surfaceLighter, contentColor = AppTheme.colors.textPrimary,
-                                    text = "Cancel",
-                                    onClick = { viewModel.clearPrintEvent() },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(16.dp))
-                                com.example.ui.components.PrimaryButton(
-                                    text = "OK",
-                                    onClick = { viewModel.clearPrintEvent() },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                            com.example.ui.components.PrimaryButton(
+                                text = "OK",
+                                onClick = { viewModel.clearPrintEvent() },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                         else -> {}
                     }

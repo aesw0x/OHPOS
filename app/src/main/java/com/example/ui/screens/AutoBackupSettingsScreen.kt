@@ -56,15 +56,40 @@ fun AutoBackupSettingsScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         uri?.let {
-            // Persist access permissions
-            val takeFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            context.contentResolver.takePersistableUriPermission(it, takeFlags)
-            
-            scope.launch {
-                prefs.setBackupFolderUri(it.toString())
-                Toast.makeText(context, "Backup folder selected", Toast.LENGTH_SHORT).show()
+            try {
+                val takeFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(it, takeFlags)
+
+                scope.launch {
+                    prefs.setBackupFolderUri(it.toString())
+                    if (isAutoBackupEnabled) {
+                        AutoBackupScheduler.scheduleIfReady(context, backupFrequencyHours)
+                    }
+                    Toast.makeText(context, "Backup folder selected", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: SecurityException) {
+                Toast.makeText(context, "Selected folder does not support persistent access.", Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    var storedBackupCount by remember { mutableStateOf(0) }
+    LaunchedEffect(backupFolderUri, lastSuccessfulBackup, isRunningBackup) {
+        storedBackupCount = if (backupFolderUri != null) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val folder = DocumentFile.fromTreeUri(context, Uri.parse(backupFolderUri!!))
+                    folder?.listFiles()?.count {
+                        val name = it.name ?: ""
+                        name.startsWith("OH_POS_Backup_") && (name.endsWith(".zip") || it.type == "application/zip")
+                    } ?: 0
+                } catch (_: Exception) {
+                    0
+                }
+            }
+        } else {
+            0
         }
     }
 
@@ -128,7 +153,10 @@ fun AutoBackupSettingsScreen(
                                     scope.launch {
                                         prefs.setAutoBackupEnabled(checked)
                                         if (checked) {
-                                            AutoBackupScheduler.schedule(context, backupFrequencyHours)
+                                            val scheduled = AutoBackupScheduler.scheduleIfReady(context, backupFrequencyHours)
+                                            if (!scheduled) {
+                                                Toast.makeText(context, "Select a backup folder to start automatic backups.", Toast.LENGTH_LONG).show()
+                                            }
                                         } else {
                                             AutoBackupScheduler.cancel(context)
                                         }
@@ -263,7 +291,7 @@ fun AutoBackupSettingsScreen(
                                             scope.launch {
                                                 prefs.setBackupFrequencyHours(hours)
                                                 if (isAutoBackupEnabled) {
-                                                    AutoBackupScheduler.schedule(context, hours)
+                                                    AutoBackupScheduler.scheduleIfReady(context, hours)
                                                 }
                                             }
                                         }
@@ -276,7 +304,7 @@ fun AutoBackupSettingsScreen(
                                             scope.launch {
                                                 prefs.setBackupFrequencyHours(hours)
                                                 if (isAutoBackupEnabled) {
-                                                    AutoBackupScheduler.schedule(context, hours)
+                                                    AutoBackupScheduler.scheduleIfReady(context, hours)
                                                 }
                                             }
                                         },
@@ -378,7 +406,7 @@ fun AutoBackupSettingsScreen(
                             .padding(horizontal = AppTheme.spacing.md, vertical = AppTheme.spacing.md)
                     ) {
                         Text(
-                            text = "OHPOS_Backup_2026-07-04_20-30.json",
+                            text = "OH_POS_Backup_2026-07-04_20-30.zip",
                             style = AppTheme.typography.bodyMedium,
                             color = AppTheme.colors.textSecondary
                         )
@@ -408,31 +436,21 @@ fun AutoBackupSettingsScreen(
                             } else {
                                 val dateFormat = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US)
                                 val lastBackupStr = if (lastSuccessfulBackup > 0) dateFormat.format(Date(lastSuccessfulBackup)) else "Never"
-                                // Estimate next backup purely for UI purposes
-                                val nextBackupStr = if (lastSuccessfulBackup > 0) {
-                                    val nextTime = lastSuccessfulBackup + (backupFrequencyHours * 3600000L)
-                                    dateFormat.format(Date(nextTime))
-                                } else "Pending"
-
-                                var fileCount = 0
-                                if (backupFolderUri != null) {
-                                    try {
-                                        val folder = DocumentFile.fromTreeUri(context, Uri.parse(backupFolderUri!!))
-                                        val count = folder?.listFiles()?.count { 
-                                            val name = it.name ?: ""
-                                            name.startsWith("OH_POS_Backup_") && name.endsWith(".zip") 
-                                        }
-                                        if (count != null) {
-                                            fileCount = count
-                                        }
-                                    } catch (e: Exception) {}
+                                val nextBackupStr = when {
+                                    backupFolderUri == null -> "Select folder first"
+                                    nextScheduledBackup > System.currentTimeMillis() -> dateFormat.format(Date(nextScheduledBackup))
+                                    lastSuccessfulBackup > 0 -> {
+                                        val nextTime = lastSuccessfulBackup + (backupFrequencyHours * 3600000L)
+                                        if (nextTime > System.currentTimeMillis()) dateFormat.format(Date(nextTime)) else "Due soon"
+                                    }
+                                    else -> "Pending"
                                 }
 
                                 Text("Last successful backup: $lastBackupStr", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text("Next scheduled backup: $nextBackupStr", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text("Number of automatic backups stored: $fileCount", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                                Text("Number of automatic backups stored: $storedBackupCount", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
                             }
                         }
                     }
@@ -447,13 +465,15 @@ fun AutoBackupSettingsScreen(
                             if (!isRunningBackup) {
                                 isRunningBackup = true
                                 scope.launch {
-                                    val success = AutomaticBackupManager.performAutomaticBackup(context)
+                                    val outcome = com.example.util.AutomaticBackupManager.performBackupNow(context, requireEnabled = false)
                                     isRunningBackup = false
-                                    Toast.makeText(
-                                        context, 
-                                        if (success) "Backup created successfully!" else "Backup failed. Please check folder permissions.", 
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    val message = when (outcome) {
+                                        is com.example.util.AutoBackupOutcome.Success -> "Backup created successfully!"
+                                        is com.example.util.AutoBackupOutcome.MissingFolder -> "Please select a backup folder first."
+                                        is com.example.util.AutoBackupOutcome.IoFailure -> outcome.reason
+                                        is com.example.util.AutoBackupOutcome.Disabled -> "Automatic backup is disabled."
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                 }
                             }
                         },

@@ -195,12 +195,14 @@ fun ProfileScreen(
                         value = profile?.address?.takeIf { it.isNotBlank() } ?: "Not configured",
                         onClick = { showEditProfile = true }
                     )
+                    val businessHours = listOfNotNull(
+                        profile?.openingTime?.takeIf { it.isNotBlank() },
+                        profile?.closingTime?.takeIf { it.isNotBlank() }
+                    ).joinToString(" - ").ifEmpty { "Not configured" }
                     ProfileSettingCard(
                         icon = Icons.Rounded.AccessTime,
                         title = "Business Hours",
-                        value = if (!profile?.openingTime.isNullOrBlank() && !profile?.closingTime.isNullOrBlank()) {
-                            "${profile?.openingTime} - ${profile?.closingTime}"
-                        } else "Not configured",
+                        value = businessHours,
                         onClick = { showEditProfile = true }
                     )
                     ProfileSettingCard(
@@ -263,6 +265,7 @@ fun ProfileScreen(
                             indication = null
                         ) {}
                 ) {
+                key(profile) {
                     EditProfileForm(
                         initialProfile = profile,
                         onSave = { updatedProfile ->
@@ -272,6 +275,7 @@ fun ProfileScreen(
                         },
                         onCancel = { showEditProfile = false }
                     )
+                }
                 }
             }
         }
@@ -346,22 +350,48 @@ fun EditProfileForm(
     var logoUri by remember { mutableStateOf(initialProfile?.logoUri) }
     
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val file = File(context.filesDir, "logo_${UUID.randomUUID()}.jpg")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(file).use { output ->
-                    input.copyTo(output)
+            scope.launch {
+                val newLogoUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
+                        val file = File(context.filesDir, "logo_${UUID.randomUUID()}.jpg")
+                        val copied = input.use { inStream ->
+                            FileOutputStream(file).use { outStream ->
+                                inStream.copyTo(outStream)
+                            }
+                        }
+                        if (copied > 0L) {
+                            logoUri?.takeIf { it.startsWith("file://") }?.let { oldUri ->
+                                Uri.parse(oldUri).path?.let { oldPath -> File(oldPath).delete() }
+                            }
+                            Uri.fromFile(file).toString()
+                        } else {
+                            file.delete()
+                            null
+                        }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        null
+                    }
+                }
+                if (newLogoUri != null) {
+                    logoUri = newLogoUri
+                } else {
+                    android.widget.Toast.makeText(context, "Could not load selected image.", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
-            logoUri = Uri.fromFile(file).toString()
         }
     }
 
     Column(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
     ) {
         // Header
         Row(
@@ -385,17 +415,21 @@ fun EditProfileForm(
             )
             TextButton(
                 onClick = {
+                    if (name.isBlank()) {
+                        android.widget.Toast.makeText(context, "Restaurant name is required.", android.widget.Toast.LENGTH_SHORT).show()
+                        return@TextButton
+                    }
                     onSave(
                         RestaurantProfile(
                             id = 1,
-                            name = name,
-                            businessType = businessType,
-                            phone = phone,
-                            email = email,
-                            address = address,
-                            gstNumber = gstNumber,
-                            openingTime = openingTime,
-                            closingTime = closingTime,
+                            name = name.trim(),
+                            businessType = businessType.trim(),
+                            phone = phone.trim(),
+                            email = email.trim(),
+                            address = address.trim(),
+                            gstNumber = gstNumber.trim(),
+                            openingTime = openingTime.trim(),
+                            closingTime = closingTime.trim(),
                             logoUri = logoUri
                         )
                     )
@@ -413,7 +447,7 @@ fun EditProfileForm(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = AppTheme.spacing.lg),
-            contentPadding = PaddingValues(bottom = 100.dp)
+            contentPadding = PaddingValues(bottom = 100.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
         ) {
             item {
                 Box(
@@ -556,17 +590,21 @@ fun EditProfileForm(
                 PrimaryButton(
                     text = "Save Changes",
                     onClick = {
+                        if (name.isBlank()) {
+                            android.widget.Toast.makeText(context, "Restaurant name is required.", android.widget.Toast.LENGTH_SHORT).show()
+                            return@PrimaryButton
+                        }
                         onSave(
                             RestaurantProfile(
                                 id = 1,
-                                name = name,
-                                businessType = businessType,
-                                phone = phone,
-                                email = email,
-                                address = address,
-                                gstNumber = gstNumber,
-                                openingTime = openingTime,
-                                closingTime = closingTime,
+                                name = name.trim(),
+                                businessType = businessType.trim(),
+                                phone = phone.trim(),
+                                email = email.trim(),
+                                address = address.trim(),
+                                gstNumber = gstNumber.trim(),
+                                openingTime = openingTime.trim(),
+                                closingTime = closingTime.trim(),
                                 logoUri = logoUri
                             )
                         )

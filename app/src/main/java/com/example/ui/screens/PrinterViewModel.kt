@@ -18,10 +18,10 @@ class PrinterViewModel(application: Application) : AndroidViewModel(application)
 
     private val _savedPrinters = MutableStateFlow<List<SavedPrinter>>(emptyList())
     val savedPrinters: StateFlow<List<SavedPrinter>> = _savedPrinters.asStateFlow()
-    
+
     private val _isPrinting = MutableStateFlow(false)
     val isPrinting: StateFlow<Boolean> = _isPrinting.asStateFlow()
-    
+
     private val _printError = MutableStateFlow<String?>(null)
     val printError: StateFlow<String?> = _printError.asStateFlow()
 
@@ -29,58 +29,19 @@ class PrinterViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             database.printerDao().getAllPrinters().collect {
                 _savedPrinters.value = it
-                // auto connect default
-                val def = it.firstOrNull { p -> p.isDefault } ?: it.firstOrNull()
-                if (def != null && _connectionStatuses.value[def.id] != true) {
-                    connectPrinter(def)
-                }
             }
-        }
-    }
-
-    
-    private val _connectionStatuses = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
-    
-    fun getConnectionStatus(printerId: Int): StateFlow<Boolean> {
-        val flow = MutableStateFlow(_connectionStatuses.value[printerId] ?: false)
-        viewModelScope.launch {
-            _connectionStatuses.collect { statuses ->
-                flow.value = statuses[printerId] ?: false
-            }
-        }
-        return flow.asStateFlow()
-    }
-
-    fun connectPrinter(printer: SavedPrinter) {
-        viewModelScope.launch {
-            // Simulated connect delay
-            kotlinx.coroutines.delay(500)
-            val updated = _connectionStatuses.value.toMutableMap()
-            updated[printer.id] = true
-            _connectionStatuses.value = updated
-        }
-    }
-
-    fun disconnectPrinter(printer: SavedPrinter) {
-        viewModelScope.launch {
-            val updated = _connectionStatuses.value.toMutableMap()
-            updated[printer.id] = false
-            _connectionStatuses.value = updated
         }
     }
 
     fun addPrinter(name: String, type: String, address: String, paperWidth: Int, isDefault: Boolean) {
         viewModelScope.launch {
-            if (isDefault) {
-                database.printerDao().clearDefaultPrinters()
-            }
-            database.printerDao().insertPrinter(
+            database.printerDao().addPrinterAtomic(
                 SavedPrinter(
-                    name = name,
+                    name = name.trim(),
                     type = type,
-                    address = address,
+                    address = address.trim(),
                     paperWidth = paperWidth,
-                    isDefault = isDefault || _savedPrinters.value.isEmpty()
+                    isDefault = isDefault
                 )
             )
         }
@@ -88,14 +49,13 @@ class PrinterViewModel(application: Application) : AndroidViewModel(application)
 
     fun deletePrinter(printer: SavedPrinter) {
         viewModelScope.launch {
-            database.printerDao().deletePrinter(printer)
+            database.printerDao().deleteAndPromoteDefault(printer)
         }
     }
 
     fun setDefaultPrinter(printer: SavedPrinter) {
         viewModelScope.launch {
-            database.printerDao().clearDefaultPrinters()
-            database.printerDao().updatePrinter(printer.copy(isDefault = true))
+            database.printerDao().setAsDefault(printer)
         }
     }
 
@@ -103,17 +63,17 @@ class PrinterViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isPrinting.value = true
             _printError.value = null
-            
+
             val success = PrinterManager.printTest(context, printer)
-            
+
             if (!success) {
                 _printError.value = "Failed to connect to printer. Please check if it's turned on and paired/connected properly."
             }
-            
+
             _isPrinting.value = false
         }
     }
-    
+
     fun clearError() {
         _printError.value = null
     }

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposePath
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 
@@ -37,15 +38,13 @@ import com.example.ui.components.AppScaffold
 import com.example.ui.components.PremiumMotion
 import com.example.ui.components.bouncyClickable
 import com.example.ui.theme.AppTheme
-import com.example.util.PinManager
-import com.example.ui.components.PinEntryDialog
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
 
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.graphicsLayer
 
 
@@ -54,69 +53,82 @@ import androidx.compose.ui.graphics.graphicsLayer
 @Composable
 fun MainScreenContent(
     notificationTarget: String? = null,
-    onNotificationTargetConsumed: () -> Unit = {}
+    onNotificationTargetConsumed: () -> Unit = {},
+    openPrintersOnLaunch: Boolean = false,
+    onOpenPrintersHandled: () -> Unit = {},
+    onRunSetupWizard: () -> Unit = {}
 ) {
     val dayClosingViewModel: DayClosingViewModel = viewModel()
+    val reportsViewModel: ReportsViewModel = viewModel()
     val autoCloseFailed by dayClosingViewModel.autoCloseFailed.collectAsState()
     val showReportsDot = autoCloseFailed
-    
-    var showDayClosingMenu by remember { mutableStateOf(false) }
-    var showDayClosingScreen by remember { mutableStateOf(false) }
 
-    var selectedTab by remember { mutableStateOf(NavItem.Home) }
+    var showDayClosingMenu by rememberSaveable { mutableStateOf(false) }
+    var showDayClosingScreen by rememberSaveable { mutableStateOf(false) }
+
+    var selectedTab by rememberSaveable { mutableStateOf(NavItem.Home) }
     var showAppMenu by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showDeletionRequests by remember { mutableStateOf(false) }
-    var showProfile by remember { mutableStateOf(false) }
-    var showPinDialog by remember { mutableStateOf(false) }
-    var isPinError by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showProfile by rememberSaveable { mutableStateOf(false) }
+    var openExportReportsOnLaunch by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    val pinManager = remember { PinManager(context) }
-    
-    var settingsInitialDestination by remember { mutableStateOf(SettingsDestination.Main) }
-    
+
+    var settingsInitialDestination by rememberSaveable { mutableStateOf(SettingsDestination.Main) }
+
     LaunchedEffect(notificationTarget) {
-        when (notificationTarget) {
-            "deletion_requests" -> {
-                showDeletionRequests = true
-                onNotificationTargetConsumed()
-            }
-            "day_closing" -> {
-                showDayClosingScreen = true
-                onNotificationTargetConsumed()
-            }
-            "printer_settings" -> {
-                settingsInitialDestination = SettingsDestination.Printers
-                showSettings = true
-                onNotificationTargetConsumed()
-            }
-            "backup_settings" -> {
-                settingsInitialDestination = SettingsDestination.AutoBackup
-                showSettings = true
-                onNotificationTargetConsumed()
+        if (notificationTarget != null) {
+            showAppMenu = false
+            showDayClosingMenu = false
+            showProfile = false
+            showDayClosingScreen = false
+            showSettings = false
+            when (notificationTarget) {
+                "day_closing" -> {
+                    showDayClosingScreen = true
+                    onNotificationTargetConsumed()
+                }
+                "printer_settings" -> {
+                    settingsInitialDestination = SettingsDestination.Printers
+                    showSettings = true
+                    onNotificationTargetConsumed()
+                }
+                "backup_settings" -> {
+                    settingsInitialDestination = SettingsDestination.AutoBackup
+                    showSettings = true
+                    onNotificationTargetConsumed()
+                }
             }
         }
     }
-    
+
+    LaunchedEffect(openPrintersOnLaunch) {
+        if (openPrintersOnLaunch) {
+            showAppMenu = false
+            showDayClosingMenu = false
+            showProfile = false
+            showDayClosingScreen = false
+            settingsInitialDestination = SettingsDestination.Printers
+            showSettings = true
+            onOpenPrintersHandled()
+        }
+    }
+
     var backPressCount by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
-    
-    
+
     BackHandler {
         if (showDayClosingMenu) {
             showDayClosingMenu = false
         } else if (showAppMenu) {
             showAppMenu = false
-        } else if (showPinDialog) {
-            showPinDialog = false
         } else if (showProfile) {
             showProfile = false
         } else if (showDayClosingScreen) {
             showDayClosingScreen = false
-        } else if (showDeletionRequests) {
-            showDeletionRequests = false
         } else if (showSettings) {
             showSettings = false
+            settingsInitialDestination = SettingsDestination.Main
+            openExportReportsOnLaunch = false
         } else if (selectedTab != NavItem.Home) {
             selectedTab = NavItem.Home
         } else {
@@ -153,6 +165,13 @@ fun MainScreenContent(
                             showReportsDot = showReportsDot
                         )
                     }                ) {
+                    var mountedTabs by remember { mutableStateOf(setOf(selectedTab)) }
+                    LaunchedEffect(selectedTab) {
+                        if (selectedTab !in mountedTabs) {
+                            mountedTabs = mountedTabs + selectedTab
+                        }
+                    }
+
                     val animatedSelectedTabIndex by androidx.compose.animation.core.animateFloatAsState(
                         targetValue = selectedTab.ordinal.toFloat(),
                         animationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 250f),
@@ -161,71 +180,74 @@ fun MainScreenContent(
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         NavItem.values().forEach { navItem ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        translationX = (navItem.ordinal - animatedSelectedTabIndex) * size.width
+                            if (navItem == selectedTab || navItem in mountedTabs) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            translationX = (navItem.ordinal - animatedSelectedTabIndex) * size.width
+                                        }
+                                ) {
+                                    when (navItem) {
+                                        NavItem.Home -> HomeScreen(
+                                            selectedTab = selectedTab,
+                                            onTabSelected = { 
+                                                selectedTab = it
+                                                showSettings = false
+                                            },
+                                            onMenuClick = { showAppMenu = true },
+                                            onProfileClick = { showProfile = true },
+                                            onReportsLongClick = { 
+                                                dayClosingViewModel.clearAutoCloseFailure()
+                                                showDayClosingMenu = true 
+                                            },
+                                            showReportsDot = showReportsDot
+                                        )
+                                        NavItem.Billing -> BillingScreen(
+                                            selectedTab = selectedTab,
+                                            onTabSelected = { 
+                                                selectedTab = it
+                                                showSettings = false
+                                            },
+                                            onMenuClick = { showAppMenu = true },
+                                            onOpenSettings = { showSettings = true },
+                                            onReportsLongClick = { 
+                                                dayClosingViewModel.clearAutoCloseFailure()
+                                                showDayClosingMenu = true 
+                                            },
+                                            showReportsDot = showReportsDot
+                                        )
+                                        NavItem.Menu -> MenuScreen(
+                                            selectedTab = selectedTab,
+                                            onTabSelected = { 
+                                                selectedTab = it
+                                                showSettings = false
+                                            },
+                                            onMenuClick = { showAppMenu = true },
+                                            onReportsLongClick = { 
+                                                dayClosingViewModel.clearAutoCloseFailure()
+                                                showDayClosingMenu = true 
+                                            },
+                                            showReportsDot = showReportsDot
+                                        )
+                                        NavItem.Reports -> ReportsScreen(
+                                            selectedTab = selectedTab,
+                                            onTabSelected = { 
+                                                selectedTab = it
+                                                showSettings = false
+                                            },
+                                            onMenuClick = { showAppMenu = true },
+                                            onReportsLongClick = { 
+                                                dayClosingViewModel.clearAutoCloseFailure()
+                                                showDayClosingMenu = true 
+                                            },
+                                            showReportsDot = showReportsDot,
+                                            onDayClosingClick = { showDayClosingScreen = true },
+                                            viewModel = reportsViewModel
+                                        )
                                     }
-                            ) {
-                            when (navItem) {
-                                NavItem.Home -> HomeScreen(
-                                    selectedTab = selectedTab,
-                                    onTabSelected = { 
-                                        selectedTab = it
-                                        showSettings = false
-                                    },
-                                    onMenuClick = { showAppMenu = true },
-                                    onProfileClick = { showProfile = true },
-                                    onReportsLongClick = { 
-                                        dayClosingViewModel.clearAutoCloseFailure()
-                                        showDayClosingMenu = true 
-                                    },
-                                    showReportsDot = showReportsDot
-                                )
-                                NavItem.Billing -> BillingScreen(
-                                    selectedTab = selectedTab,
-                                    onTabSelected = { 
-                                        selectedTab = it
-                                        showSettings = false
-                                    },
-                                    onMenuClick = { showAppMenu = true },
-                                    onOpenSettings = { showSettings = true },
-                                    onReportsLongClick = { 
-                                        dayClosingViewModel.clearAutoCloseFailure()
-                                        showDayClosingMenu = true 
-                                    },
-                                    showReportsDot = showReportsDot
-                                )
-                                NavItem.Menu -> MenuScreen(
-                                    selectedTab = selectedTab,
-                                    onTabSelected = { 
-                                        selectedTab = it
-                                        showSettings = false
-                                    },
-                                    onMenuClick = { showAppMenu = true },
-                                    onReportsLongClick = { 
-                                        dayClosingViewModel.clearAutoCloseFailure()
-                                        showDayClosingMenu = true 
-                                    },
-                                    showReportsDot = showReportsDot
-                                )
-                                NavItem.Reports -> ReportsScreen(
-                                    selectedTab = selectedTab,
-                                    onTabSelected = { 
-                                        selectedTab = it
-                                        showSettings = false
-                                    },
-                                    onMenuClick = { showAppMenu = true },
-                                    onReportsLongClick = { 
-                                        dayClosingViewModel.clearAutoCloseFailure()
-                                        showDayClosingMenu = true 
-                                    },
-                                    showReportsDot = showReportsDot,
-                                    onDayClosingClick = { showDayClosingScreen = true }
-                                )
+                                }
                             }
-                        }
                         } // end of forEach
                 }
                 }
@@ -294,20 +316,20 @@ fun MainScreenContent(
                                         .clip(AppTheme.radius.md)
                                         .bouncyClickable {
                                             showAppMenu = false
-                                            showDeletionRequests = true
+                                            showDayClosingScreen = true
                                         }
                                         .padding(AppTheme.spacing.md),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Deletion Requests",
+                                        imageVector = Icons.Rounded.EventAvailable,
+                                        contentDescription = "Day Closing",
                                         tint = AppTheme.colors.textPrimary,
                                         modifier = Modifier.size(24.dp)
                                     )
                                     Spacer(modifier = Modifier.width(AppTheme.spacing.md))
                                     Text(
-                                        text = "Deletion Requests",
+                                        text = "Day Closing",
                                         style = AppTheme.typography.bodyLarge,
                                         color = AppTheme.colors.textPrimary
                                     )
@@ -318,33 +340,6 @@ fun MainScreenContent(
                 }
             }
         )
-        
-
-
-        AnimatedVisibility(
-            visible = showDeletionRequests,
-            enter = fadeIn(animationSpec = PremiumMotion.defaultSpring()) + slideInVertically(
-                initialOffsetY = { it },
-                animationSpec = PremiumMotion.defaultSpring()
-            ),
-            exit = fadeOut(animationSpec = PremiumMotion.defaultSpring()) + slideOutVertically(
-                targetOffsetY = { it },
-                animationSpec = PremiumMotion.defaultSpring()
-            ),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            DeletionRequestsScreen(
-                onBackClick = {
-                    selectedTab = NavItem.Home
-                    showDeletionRequests = false
-                },
-                selectedTab = selectedTab,
-                onTabSelected = { 
-                    selectedTab = it
-                    showDeletionRequests = false
-                }
-            )
-        }
 
         if (showDayClosingMenu) {
             androidx.compose.material3.ModalBottomSheet(
@@ -372,15 +367,19 @@ fun MainScreenContent(
                         },
                         "Today's Report" to {
                             showDayClosingMenu = false
+                            reportsViewModel.setTimeFilter("Today")
                             selectedTab = NavItem.Reports
                         },
                         "Weekly Report" to {
                             showDayClosingMenu = false
+                            reportsViewModel.setTimeFilter("This Week")
                             selectedTab = NavItem.Reports
                         },
                         "Export Reports" to {
                             showDayClosingMenu = false
-                            selectedTab = NavItem.Reports
+                            settingsInitialDestination = SettingsDestination.Main
+                            openExportReportsOnLaunch = true
+                            showSettings = true
                         },
                         "Cancel" to { showDayClosingMenu = false }
                     )
@@ -434,8 +433,15 @@ fun MainScreenContent(
                 onBackClick = { 
                     showSettings = false
                     settingsInitialDestination = SettingsDestination.Main
+                    openExportReportsOnLaunch = false
                 },
-                initialDestination = settingsInitialDestination
+                initialDestination = settingsInitialDestination,
+                openExportReports = openExportReportsOnLaunch,
+                onExportReportsHandled = { openExportReportsOnLaunch = false },
+                onRunSetupWizard = {
+                    showSettings = false
+                    onRunSetupWizard()
+                }
             )
         }
 
@@ -467,17 +473,70 @@ fun MainScreen(
     notificationTarget: String? = null,
     onNotificationTargetConsumed: () -> Unit = {}
 ) {
-    var showSplash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
-    
-    androidx.compose.animation.Crossfade(
-        targetState = showSplash,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 300),
-        label = "SplashTransition"
-    ) { isSplash ->
-        if (isSplash) {
-            AnimatedReceiptSplash(onSplashComplete = { showSplash = false })
+    val context = LocalContext.current
+    var splashDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var onboardingCheckDone by remember { mutableStateOf(false) }
+    var showOnboarding by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var isOnboardingReplay by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var openPrintersOnLaunch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val repo = com.example.data.OnboardingPreferencesRepository(context)
+        val completed = repo.isCompletedFlow.first()
+        if (!completed) {
+            val hasExistingData = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val db = com.example.data.AppDatabase.getDatabase(context)
+                db.billDao().hasAnyBillSync() ||
+                    db.menuDao().hasAnyMenuItemSync() ||
+                    !db.restaurantProfileDao().getProfileSync()?.name.isNullOrBlank()
+            }
+            if (hasExistingData) {
+                repo.setCompleted(true)
+                showOnboarding = false
+            } else {
+                showOnboarding = true
+            }
         } else {
-            MainScreenContent(notificationTarget, onNotificationTargetConsumed)
+            showOnboarding = false
+        }
+        onboardingCheckDone = true
+    }
+
+    val activeRoot = when {
+        !splashDone || !onboardingCheckDone -> 0
+        showOnboarding -> 1
+        else -> 2
+    }
+
+    com.example.ui.components.FullScreenOverlayHost {
+        androidx.compose.animation.Crossfade(
+            targetState = activeRoot,
+            animationSpec = androidx.compose.animation.core.tween(durationMillis = 300),
+            label = "SplashAndOnboardingTransition"
+        ) { rootState ->
+            when (rootState) {
+                0 -> AnimatedReceiptSplash(onSplashComplete = { splashDone = true })
+                1 -> OnboardingScreen(
+                    isReplayMode = isOnboardingReplay,
+                    onCompleted = { openPrinters ->
+                        isOnboardingReplay = false
+                        showOnboarding = false
+                        if (openPrinters) {
+                            openPrintersOnLaunch = true
+                        }
+                    }
+                )
+                else -> MainScreenContent(
+                    notificationTarget = notificationTarget,
+                    onNotificationTargetConsumed = onNotificationTargetConsumed,
+                    openPrintersOnLaunch = openPrintersOnLaunch,
+                    onOpenPrintersHandled = { openPrintersOnLaunch = false },
+                    onRunSetupWizard = {
+                        isOnboardingReplay = true
+                        showOnboarding = true
+                    }
+                )
+            }
         }
     }
 }

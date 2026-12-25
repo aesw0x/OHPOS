@@ -3,47 +3,34 @@ package com.example.util
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.NotificationPreferencesRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import android.app.PendingIntent
-import android.content.Intent
+import kotlinx.coroutines.withContext
 
-/**
- * Central notification manager for OH POS.
- *
- * Creates Android notification channels (one per category) and exposes
- * per-category notify methods that respect the user's DataStore toggles
- * and the POST_NOTIFICATIONS runtime permission (API 33+).
- */
 object AppNotificationManager {
 
-    // Channel IDs
     private const val CHANNEL_BACKUP_SUCCESS = "backup_success"
     private const val CHANNEL_BACKUP_FAILURE = "backup_failure"
     private const val CHANNEL_PRINTER_FAILURE = "printer_failure"
-    private const val CHANNEL_DELETION_REQUEST = "deletion_request"
     private const val CHANNEL_DAY_CLOSING = "day_closing"
 
-    // Notification IDs (unique per category so they don't overwrite each other)
     private const val ID_BACKUP_SUCCESS = 1001
     private const val ID_BACKUP_FAILURE = 1002
     private const val ID_PRINTER_FAILURE = 1003
     private const val ID_DAY_CLOSING = 1004
-    private var deletionRequestIdCounter = 2000
 
-    /**
-     * Create all notification channels. Safe to call multiple times —
-     * Android ignores duplicate channel creation.
-     * Should be called once from MainActivity.onCreate().
-     */
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
 
@@ -72,13 +59,6 @@ object AppNotificationManager {
                 description = "Notifications when a print job fails or the printer is unreachable"
             },
             NotificationChannel(
-                CHANNEL_DELETION_REQUEST,
-                "Deletion Requests",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifications when a new deletion request needs manager approval"
-            },
-            NotificationChannel(
                 CHANNEL_DAY_CLOSING,
                 "Daily Closing",
                 NotificationManager.IMPORTANCE_DEFAULT
@@ -90,10 +70,6 @@ object AppNotificationManager {
         channels.forEach { manager.createNotificationChannel(it) }
     }
 
-    /**
-     * Check if POST_NOTIFICATIONS permission is granted.
-     * Always returns true on API < 33 (permission not required).
-     */
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -104,11 +80,11 @@ object AppNotificationManager {
             true
         }
     }
-    
+
     private fun createTargetIntent(context: Context, target: String): PendingIntent {
         val intent = Intent().apply {
-            component = android.content.ComponentName(context, "com.example.MainActivity")
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            component = ComponentName(context, "com.example.MainActivity")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("extra_notification_target", target)
         }
         return PendingIntent.getActivity(
@@ -119,11 +95,10 @@ object AppNotificationManager {
         )
     }
 
-    // ---- Per-category notification methods ----
-
-    fun notifyBackupSuccess(context: Context, message: String) {
-        val prefs = NotificationPreferencesRepository(context)
-        val enabled = runBlocking { prefs.backupSuccessEnabled.first() }
+    suspend fun notifyBackupSuccess(context: Context, message: String) {
+        val enabled = withContext(Dispatchers.IO) {
+            NotificationPreferencesRepository(context).backupSuccessEnabled.first()
+        }
         if (!enabled) return
 
         post(
@@ -137,9 +112,10 @@ object AppNotificationManager {
         )
     }
 
-    fun notifyBackupFailure(context: Context, message: String) {
-        val prefs = NotificationPreferencesRepository(context)
-        val enabled = runBlocking { prefs.backupFailureEnabled.first() }
+    suspend fun notifyBackupFailure(context: Context, message: String) {
+        val enabled = withContext(Dispatchers.IO) {
+            NotificationPreferencesRepository(context).backupFailureEnabled.first()
+        }
         if (!enabled) return
 
         post(
@@ -153,9 +129,10 @@ object AppNotificationManager {
         )
     }
 
-    fun notifyPrinterFailure(context: Context, message: String) {
-        val prefs = NotificationPreferencesRepository(context)
-        val enabled = runBlocking { prefs.printerFailureEnabled.first() }
+    suspend fun notifyPrinterFailure(context: Context, message: String) {
+        val enabled = withContext(Dispatchers.IO) {
+            NotificationPreferencesRepository(context).printerFailureEnabled.first()
+        }
         if (!enabled) return
 
         post(
@@ -169,40 +146,29 @@ object AppNotificationManager {
         )
     }
 
-    fun notifyDeletionRequest(context: Context, message: String) {
-        val prefs = NotificationPreferencesRepository(context)
-        val enabled = runBlocking { prefs.deletionRequestEnabled.first() }
-        if (!enabled) return
-
-        // Use incrementing IDs so multiple deletion requests don't overwrite each other
-        post(
-            context = context,
-            channelId = CHANNEL_DELETION_REQUEST,
-            notificationId = deletionRequestIdCounter++,
-            title = "Deletion Request Pending",
-            message = message,
-            priority = NotificationCompat.PRIORITY_DEFAULT,
-            pendingIntent = createTargetIntent(context, "deletion_requests")
-        )
-    }
-    
     fun notifyDayClosed(context: Context, message: String, pdfUriStr: String?) {
-        val pendingIntent = pdfUriStr?.let {
+        val pendingIntent = if (!pdfUriStr.isNullOrBlank()) {
             try {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(android.net.Uri.parse(it), "application/pdf")
-                    flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(Uri.parse(pdfUriStr), "application/pdf")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
                 }
-                PendingIntent.getActivity(
-                    context,
-                    ID_DAY_CLOSING,
-                    intent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
+                if (viewIntent.resolveActivity(context.packageManager) != null) {
+                    PendingIntent.getActivity(
+                        context,
+                        ID_DAY_CLOSING,
+                        viewIntent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                } else {
+                    createTargetIntent(context, "day_closing")
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
-                null
+                createTargetIntent(context, "day_closing")
             }
+        } else {
+            createTargetIntent(context, "day_closing")
         }
 
         post(
@@ -216,8 +182,6 @@ object AppNotificationManager {
         )
     }
 
-    // ---- Internal ----
-
     private fun post(
         context: Context,
         channelId: String,
@@ -227,6 +191,7 @@ object AppNotificationManager {
         priority: Int,
         pendingIntent: PendingIntent? = null
     ) {
+        createChannels(context)
         if (!hasNotificationPermission(context)) return
 
         val builder = NotificationCompat.Builder(context, channelId)
@@ -236,17 +201,16 @@ object AppNotificationManager {
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(priority)
             .setAutoCancel(true)
-            
+
         pendingIntent?.let {
             builder.setContentIntent(it)
         }
-            
+
         val notification = builder.build()
 
         try {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
         } catch (e: SecurityException) {
-            // POST_NOTIFICATIONS permission was revoked between check and post — safe to ignore
             e.printStackTrace()
         }
     }

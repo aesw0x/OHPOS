@@ -7,10 +7,22 @@ import android.content.Context
 import android.hardware.usb.UsbManager
 import com.example.data.AppDatabase
 import com.example.data.SavedPrinter
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Locale
 
 enum class PrinterState {
     CONNECTED, CONNECTING, STANDBY, OFFLINE, DISCONNECTED;
@@ -38,112 +50,111 @@ object PrinterStatusMonitor {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     fun startMonitoring(context: Context, database: AppDatabase) {
-        if (monitorJob != null) return
+        if (monitorJob?.isActive == true) return
+        val appContext = context.applicationContext
         monitorJob = scope.launch {
             var pollJob: Job? = null
             database.printerDao().getAllPrinters().collect { printers ->
-                // Cancel the previous polling loop before starting a new one.
-                // Without this, every DB emit spawns a new while(isActive) loop
-                // that races against older loops, causing stale CONNECTING writes
-                // to overwrite freshly set CONNECTED states.
-                pollJob?.cancel()
+                pollJob?.cancelAndJoin()
                 pollJob = launch {
                     while (isActive) {
+                        val validIds = printers.map { it.id }.toSet()
                         val currentStatuses = _statuses.value.toMutableMap()
+                        currentStatuses.keys.retainAll(validIds)
 
                         for (printer in printers) {
+                            if (!isActive) break
                             if (!currentStatuses.containsKey(printer.id)) {
                                 currentStatuses[printer.id] = PrinterStatus(PrinterState.CONNECTING)
                                 _statuses.value = currentStatuses.toMap()
                             }
 
-                            // IMPORTANT: For Bluetooth printers, skip the status probe entirely
-                            // while PrinterManager is actively transmitting a receipt. Opening a
-                            // second RFCOMM socket to the same SPP UUID during an active print
-                            // disrupts the live data stream and causes partial receipts / missing
-                            // auto-cut. We keep the last known status instead of probing.
-                            if (printer.type == "BLUETOOTH" && PrinterManager.isPrinting) {
+                            val typeUpper = printer.type.uppercase(Locale.US)
+                            if ((typeUpper == "BLUETOOTH" || typeUpper == "WIFI" || typeUpper == "NETWORK / WI-FI") &&
+                                PrinterManager.isPrinting
+                            ) {
                                 continue
                             }
 
-                            val newStatus = checkPrinterStatus(context, printer)
+                            val newStatus = checkPrinterStatus(appContext, printer)
                             currentStatuses[printer.id] = newStatus
                         }
                         _statuses.value = currentStatuses.toMap()
 
-                        delay(5000) // Poll every 5 seconds
+                        delay(5000)
                     }
                 }
             }
         }
     }
 
+    fun stopMonitoring() {
+        monitorJob?.cancel()
+        monitorJob = null
+    }
+
+    fun clearStatuses() {
+        _statuses.value = emptyMap()
+    }
+
     private suspend fun checkPrinterStatus(context: Context, printer: SavedPrinter): PrinterStatus =
         withContext(Dispatchers.IO) {
             try {
-                when (printer.type) {
-                    "WIFI" -> {
-                        // Wi-Fi: a lightweight TCP connect/close is safe — it does not share a
-                        // channel with the print path (each print job opens its own TCP socket).
+                when (printer.type.uppercase(Locale.US)) {
+                    "WIFI", "NETWORK / WI-FI" -> {
+                        val trimmed = printer.address.trim()
+                        val parts = trimmed.split(":")
+                        val ip = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { trimmed }
+                        val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 9100
                         try {
-                            val socket = Socket()
-                            socket.connect(InetSocketAddress(printer.address, 9100), 2000)
-                            socket.close()
+                            Socket().use { socket ->
+                                socket.connect(InetSocketAddress(ip, port), 2000)
+                            }
                             PrinterStatus(PrinterState.CONNECTED)
-                        } catch (e: Exception) {
+                        } catch (_: Exception) {
                             PrinterStatus(PrinterState.OFFLINE)
                         }
                     }
 
-                    "USB" -> {
-                        // USB: permission-only check, no data channel opened.
-                        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-                        val deviceList = usbManager.deviceList
-                        val device = deviceList.values.find {
-                            it.deviceName == printer.address ||
-                                    "${it.vendorId}:${it.productId}" == printer.address
+                    "USB", "USB OTG" -> {
+                        val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+                            ?: return@withContext PrinterStatus(PrinterState.DISCONNECTED)
+                        val target = printer.address.trim()
+                        val device = usbManager.deviceList.values.find {
+                            "${it.vendorId}:${it.productId}" == target || it.deviceName == target
                         }
                         if (device != null) {
                             if (usbManager.hasPermission(device)) PrinterStatus(PrinterState.CONNECTED)
-                            else PrinterStatus(PrinterState.OFFLINE) // device present, permission revoked
+                            else PrinterStatus(PrinterState.OFFLINE)
                         } else {
-                            PrinterStatus(PrinterState.DISCONNECTED) // cable removed
+                            PrinterStatus(PrinterState.DISCONNECTED)
                         }
                     }
 
                     "BLUETOOTH" -> {
-                        // Bluetooth: bond-state check ONLY. No RFCOMM socket is opened here.
-                        //
-                        // Rationale: opening a real BluetoothSocket (createRfcommSocketToServiceRecord
-                        // + connect) uses the same SPP UUID (00001101-0000-1000-8000-00805F9B34FB)
-                        // that PrinterManager uses for printing. Most ESC/POS thermal printers have a
-                        // single SPP channel. A second connect() during an active print disrupts the
-                        // live byte stream and causes partial receipt output — printer stops after
-                        // subtotal with no auto-cut. This is the exact physical failure observed.
-                        //
-                        // Bond state is a local Android record (no RF traffic). It tells us the
-                        // device is paired and will accept a future RFCOMM connection. We report
-                        // STANDBY (grey) rather than CONNECTED (green) to be honest: bonded does
-                        // not prove the printer is currently powered on.
+                        if (!PrinterManager.hasBluetoothConnectPermission(context)) {
+                            return@withContext PrinterStatus(PrinterState.OFFLINE)
+                        }
                         val adapter = BluetoothAdapter.getDefaultAdapter()
                         if (adapter == null || !adapter.isEnabled) {
                             return@withContext PrinterStatus(PrinterState.DISCONNECTED)
                         }
-                        val device = adapter.bondedDevices?.find { it.address == printer.address }
+                        val target = printer.address.trim()
+                        val device = adapter.bondedDevices?.find {
+                            it.address.trim().equals(target, ignoreCase = true)
+                        }
                         if (device != null && device.bondState == BluetoothDevice.BOND_BONDED) {
-                            // Paired and Bluetooth radio is on. Device may or may not be powered on;
-                            // we cannot determine this without opening an RFCOMM connection.
-                            // STANDBY = paired/ready, physical reachability unknown.
                             PrinterStatus(PrinterState.STANDBY)
                         } else {
-                            // Device is no longer in the bonded set — unpaired or removed.
                             PrinterStatus(PrinterState.DISCONNECTED)
                         }
                     }
 
                     else -> PrinterStatus(PrinterState.DISCONNECTED)
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 PrinterStatus(PrinterState.OFFLINE)
             }
         }

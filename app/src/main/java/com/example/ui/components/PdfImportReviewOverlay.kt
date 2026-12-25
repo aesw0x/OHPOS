@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,7 +8,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -20,6 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.MenuItem
@@ -34,54 +36,75 @@ fun PdfImportReviewOverlay(
     onItemChange: (Int, MenuItem) -> Unit,
     onImportConfirmed: (List<ImportAction>) -> Unit
 ) {
-    if (!isVisible) return
+    val host = LocalFullScreenOverlayHost.current
+    val overlayKey = remember { Any() }
+    val currentParsed by rememberUpdatedState(parsedItems)
+    val currentExisting by rememberUpdatedState(existingItems)
+    val currentDismiss by rememberUpdatedState(onDismissRequest)
+    val currentItemChange by rememberUpdatedState(onItemChange)
+    val currentImportConfirmed by rememberUpdatedState(onImportConfirmed)
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val appearanceRepo = androidx.compose.runtime.remember { com.example.data.AppearancePreferencesRepository(context) }
-    val themePref by appearanceRepo.themeFlow.collectAsState(initial = "Dark")
-    val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val isDarkTheme = when (themePref) {
-        "Light" -> false
-        "System Default" -> isSystemDark
-        else -> true // Dark
+    if (host != null) {
+        DisposableEffect(isVisible, host) {
+            if (isVisible) {
+                host.setOverlay(overlayKey) {
+                    PdfImportReviewHostedContent(
+                        parsedItems = currentParsed,
+                        existingItems = currentExisting,
+                        onDismissRequest = currentDismiss,
+                        onItemChange = currentItemChange,
+                        onImportConfirmed = currentImportConfirmed
+                    )
+                }
+            } else {
+                host.setOverlay(overlayKey, null)
+            }
+            onDispose {
+                host.setOverlay(overlayKey, null)
+            }
+        }
+        return
     }
 
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = androidx.compose.ui.window.DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
+    if (isVisible) {
+        PdfImportReviewHostedContent(
+            parsedItems = parsedItems,
+            existingItems = existingItems,
+            onDismissRequest = onDismissRequest,
+            onItemChange = onItemChange,
+            onImportConfirmed = onImportConfirmed
         )
-    ) {
-        val dialogWindowProvider = androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider
-        val window = dialogWindowProvider?.window
-        
-        DisposableEffect(window, isDarkTheme) {
-            window?.setDimAmount(0f)
-            window?.let {
-                val insetsController = androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
-                insetsController.isAppearanceLightStatusBars = !isDarkTheme
-                insetsController.isAppearanceLightNavigationBars = !isDarkTheme
-                it.statusBarColor = android.graphics.Color.TRANSPARENT
-                it.navigationBarColor = android.graphics.Color.TRANSPARENT
-            }
-            onDispose {}
-        }
+    }
+}
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(AppTheme.colors.background)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-        ) {
+@Composable
+private fun PdfImportReviewHostedContent(
+    parsedItems: List<MenuItem>,
+    existingItems: List<MenuItem>,
+    onDismissRequest: () -> Unit,
+    onItemChange: (Int, MenuItem) -> Unit,
+    onImportConfirmed: (List<ImportAction>) -> Unit
+) {
+    BackHandler {
+        onDismissRequest()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppTheme.colors.background)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .imePadding()
                 .padding(AppTheme.spacing.lg)
-                .padding(top = 48.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
         ) {
             Text(
                 text = "Review Import",
@@ -96,7 +119,7 @@ fun PdfImportReviewOverlay(
             )
 
             val actionMap = remember(parsedItems) { mutableStateMapOf<Int, ImportActionType>() }
-            
+
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)
@@ -112,22 +135,29 @@ fun PdfImportReviewOverlay(
                     )
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(AppTheme.spacing.lg))
-            
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(AppTheme.spacing.md)
             ) {
                 Button(
                     onClick = onDismissRequest,
-                    modifier = Modifier.weight(1f).height(56.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                     shape = AppTheme.radius.full,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.surface)
                 ) {
-                    Text("Cancel", color = AppTheme.colors.textPrimary)
+                    Text(
+                        text = "Cancel",
+                        color = AppTheme.colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                
+
                 Button(
                     onClick = {
                         val actions = parsedItems.mapIndexed { index, item ->
@@ -138,15 +168,21 @@ fun PdfImportReviewOverlay(
                         }
                         onImportConfirmed(actions)
                     },
-                    modifier = Modifier.weight(1f).height(56.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                     shape = AppTheme.radius.full,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.accent)
                 ) {
-                    Text("Import", color = AppTheme.colors.background)
+                    Text(
+                        text = "Import",
+                        color = AppTheme.colors.background,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
-    }
     }
 }
 

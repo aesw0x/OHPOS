@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -48,7 +48,7 @@ fun SwipeActionCard(
     cardId: Any,
     currentlyOpenCardId: Any?,
     onCardOpen: (Any) -> Unit,
-    onDelete: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
     onPrint: (() -> Unit)? = null,
     isSwipeEnabled: Boolean = true,
     content: @Composable () -> Unit
@@ -61,7 +61,7 @@ fun SwipeActionCard(
     val threshold = maxOffset * 0.4f
     
     val offsetX = remember { Animatable(0f) }
-    var hasCrossedDeleteThreshold by remember { mutableStateOf(false) }
+    var hasCrossedEditThreshold by remember { mutableStateOf(false) }
     var hasCrossedPrintThreshold by remember { mutableStateOf(false) }
     var isVisible by remember { mutableStateOf(true) }
 
@@ -104,36 +104,41 @@ fun SwipeActionCard(
                         .clip(AppTheme.radius.lg)
                         .background(AppTheme.colors.accent.copy(alpha = 0.2f))
                 ) {
-                    // Delete Background (Left to Right drag)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.5f)
-                        .fillMaxHeight()
-                        .align(Alignment.CenterStart)
-                        .bouncyClickable {
-                            SwipeCardManager.resetInteraction()
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            coroutineScope.launch {
-                                isVisible = false
-                                delay(300)
-                                onDelete?.invoke()
-                            }
-                        },
-                    contentAlignment = Alignment.CenterStart
-                ) {
+                    // Edit Background (Left to Right drag)
+                if (onEdit != null) {
                     Box(
                         modifier = Modifier
-                            .width(80.dp)
-                            .height(AppTheme.dimensions.listItemIconSize)
-                            .padding(start = 16.dp),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth(0.5f)
+                            .fillMaxHeight()
+                            .align(Alignment.CenterStart)
+                            .bouncyClickable {
+                                SwipeCardManager.resetInteraction()
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                coroutineScope.launch {
+                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
+                                    if (SwipeCardManager.currentlyOpenCardId == cardId) {
+                                        SwipeCardManager.currentlyOpenCardId = null
+                                        SwipeCardManager.openDirection = 0
+                                    }
+                                    onEdit()
+                                }
+                            },
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Delete",
-                            tint = AppTheme.colors.accent,
-                            modifier = Modifier.size(AppTheme.dimensions.iconSizeMd)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .width(80.dp)
+                                .height(AppTheme.dimensions.listItemIconSize)
+                                .padding(start = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit",
+                                tint = AppTheme.colors.accent,
+                                modifier = Modifier.size(AppTheme.dimensions.iconSizeMd)
+                            )
+                        }
                     }
                 }
                 
@@ -186,7 +191,7 @@ fun SwipeActionCard(
                             onDragEnd = {
                                 SwipeCardManager.resetInteraction()
                                 coroutineScope.launch {
-                                    if (offsetX.value > threshold) {
+                                    if (onEdit != null && offsetX.value > threshold) {
                                         offsetX.animateTo(maxOffset, spring(dampingRatio = 0.6f, stiffness = 400f))
                                         onCardOpen(cardId)
                                         SwipeCardManager.currentlyOpenCardId = cardId
@@ -203,7 +208,7 @@ fun SwipeActionCard(
                                             SwipeCardManager.openDirection = 0
                                         }
                                     }
-                                    hasCrossedDeleteThreshold = false
+                                    hasCrossedEditThreshold = false
                                     hasCrossedPrintThreshold = false
                                 }
                             },
@@ -216,7 +221,7 @@ fun SwipeActionCard(
                                         SwipeCardManager.openDirection = 0
                                     }
                                 }
-                                hasCrossedDeleteThreshold = false
+                                hasCrossedEditThreshold = false
                                 hasCrossedPrintThreshold = false
                             }
                         ) { change, dragAmount ->
@@ -230,14 +235,17 @@ fun SwipeActionCard(
 
                             coroutineScope.launch {
                                 val minOff = if (onPrint != null) -maxOffset * 1.2f else 0f
-                                val newOffset = (offsetX.value + dragAmount).coerceIn(minOff, maxOffset * 1.2f)
+                                val maxOff = if (onEdit != null) maxOffset * 1.2f else 0f
+                                val newOffset = (offsetX.value + dragAmount).coerceIn(minOff, maxOff)
                                 offsetX.snapTo(newOffset)
                                 
-                                if (newOffset > threshold && !hasCrossedDeleteThreshold) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    hasCrossedDeleteThreshold = true
-                                } else if (newOffset <= threshold) {
-                                    hasCrossedDeleteThreshold = false
+                                if (onEdit != null) {
+                                    if (newOffset > threshold && !hasCrossedEditThreshold) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        hasCrossedEditThreshold = true
+                                    } else if (newOffset <= threshold) {
+                                        hasCrossedEditThreshold = false
+                                    }
                                 }
                                 
                                 if (onPrint != null) {

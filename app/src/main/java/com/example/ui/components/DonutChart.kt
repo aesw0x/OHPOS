@@ -21,17 +21,20 @@ fun DonutChart(
     colors: List<Color>,
     modifier: Modifier = Modifier
 ) {
+    if (percentages.isEmpty() || colors.isEmpty()) return
+
     var startAnimation by remember { mutableStateOf(false) }
-    
+
     LaunchedEffect(percentages) {
         startAnimation = false
         delay(100)
         startAnimation = true
     }
 
-    val animatedSweepAngles = percentages.map { percentage ->
+    val animatedSweepAngles = percentages.map { rawPercentage ->
+        val safePercentage = if (rawPercentage.isFinite()) rawPercentage.coerceIn(0f, 1f) else 0f
         animateFloatAsState(
-            targetValue = if (startAnimation) percentage * 360f else 0f,
+            targetValue = if (startAnimation) safePercentage * 360f else 0f,
             animationSpec = tween(durationMillis = 1000),
             label = "sweepAngle"
         ).value

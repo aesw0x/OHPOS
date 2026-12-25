@@ -10,28 +10,35 @@ class AutoBackupWorker(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        return try {
-            val success = AutomaticBackupManager.performAutomaticBackup(context)
-            if (success) {
+        return when (val outcome = AutomaticBackupManager.performBackupNow(context, requireEnabled = true)) {
+            is AutoBackupOutcome.Success -> {
                 AppNotificationManager.notifyBackupSuccess(
                     context,
                     "Automatic backup completed successfully"
                 )
                 Result.success()
-            } else {
+            }
+            is AutoBackupOutcome.Disabled -> {
+                Result.success()
+            }
+            is AutoBackupOutcome.MissingFolder -> {
                 AppNotificationManager.notifyBackupFailure(
                     context,
-                    "Automatic backup failed — check storage permissions and backup folder"
+                    "Automatic backup failed — please select a backup folder"
                 )
                 Result.failure()
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            AppNotificationManager.notifyBackupFailure(
-                context,
-                "Automatic backup failed — ${e.message ?: "unknown error"}"
-            )
-            Result.retry()
+            is AutoBackupOutcome.IoFailure -> {
+                if (runAttemptCount < 3) {
+                    Result.retry()
+                } else {
+                    AppNotificationManager.notifyBackupFailure(
+                        context,
+                        "Automatic backup failed — ${outcome.reason}"
+                    )
+                    Result.failure()
+                }
+            }
         }
     }
 }

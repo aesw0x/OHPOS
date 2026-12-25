@@ -7,41 +7,44 @@ import com.example.data.AppDatabase
 import com.example.data.Bill
 import com.example.data.BillItem
 import com.example.data.MenuItem
-import kotlinx.coroutines.flow.*
 import com.example.data.MenuRepository
+import com.example.util.GstCalculator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
 
 data class CartItem(val menuItem: MenuItem, var quantity: Int = 1)
 
 sealed class PrintEvent {
     object None : PrintEvent()
     object Printing : PrintEvent()
-    data class Success(val billId: Int) : PrintEvent()
-    data class NoPrinter(val billId: Int) : PrintEvent()
-    data class Failed(val billId: Int, val message: String = "") : PrintEvent()
-    data class Offline(val billId: Int) : PrintEvent()
+    data class Success(val billId: Int, val message: String = "Print Successful", val invoiceNumber: String = "") : PrintEvent()
+    data class NoPrinter(val billId: Int, val invoiceNumber: String = "") : PrintEvent()
+    data class Failed(val billId: Int, val message: String = "", val invoiceNumber: String = "") : PrintEvent()
+    data class Offline(val billId: Int, val invoiceNumber: String = "") : PrintEvent()
 }
 
 class BillingViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getDatabase(application)
-    
+
     val defaultPrinter = database.printerDao().getAllPrinters().map { printers ->
         printers.firstOrNull { it.isDefault } ?: printers.firstOrNull()
-    }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(), null)
-
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
     private val repository: MenuRepository
     private val billDao: com.example.data.BillDao
     private val gstPrefRepo = com.example.data.GstPreferencesRepository(application)
+    private val invoiceNumberPrefRepo = com.example.data.InvoiceNumberPreferencesRepository(application)
+    private val checkoutMutex = Mutex()
 
     init {
         val menuDao = database.menuDao()
@@ -51,6 +54,9 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
 
     private val _printEvent = MutableStateFlow<PrintEvent>(PrintEvent.None)
     val printEvent: StateFlow<PrintEvent> = _printEvent.asStateFlow()
+
+    private val _isCheckingOut = MutableStateFlow(false)
+    val isCheckingOut: StateFlow<Boolean> = _isCheckingOut.asStateFlow()
 
     fun clearPrintEvent() {
         _printEvent.value = PrintEvent.None
@@ -82,7 +88,6 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
             (query.isEmpty() || it.name.contains(query, ignoreCase = true) || it.description.contains(query, ignoreCase = true))
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    
 
     private val _cart = MutableStateFlow<List<CartItem>>(emptyList())
     val cart: StateFlow<List<CartItem>> = _cart.asStateFlow()
@@ -96,6 +101,7 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun addToCart(menuItem: MenuItem) {
+        if (!menuItem.isActive) return
         _cart.update { currentCart ->
             val existingItem = currentCart.find { it.menuItem.id == menuItem.id }
             if (existingItem != null) {
@@ -121,214 +127,238 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun pruneCartForOrderType(orderType: Int): Int {
+        if (orderType != 1) return 0
+        var removedCount = 0
+        _cart.update { currentCart ->
+            val filtered = currentCart.filter { it.menuItem.deliveryPrice != null }
+            removedCount = currentCart.size - filtered.size
+            filtered
+        }
+        return removedCount
+    }
+
     fun clearCart() {
-            
-            // Auto Backup Check
-            try {
-                val prefs = getApplication<Application>().getSharedPreferences("auto_backup_prefs", android.content.Context.MODE_PRIVATE)
-                val enabled = prefs.getBoolean("auto_backup_enabled", false)
-                if (enabled) {
-                    var ordersCount = prefs.getInt("orders_since_backup", 0) + 1
-                    val lastBackup = prefs.getLong("last_backup_time", 0)
-                    val now = System.currentTimeMillis()
-                    if (ordersCount >= 50 || (now - lastBackup) > 24 * 60 * 60 * 1000L) {
-                        prefs.edit()
-                            .putInt("orders_since_backup", 0)
-                            .putLong("last_backup_time", now)
-                            .apply()
-                    } else {
-                        prefs.edit().putInt("orders_since_backup", ordersCount).apply()
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
         _cart.value = emptyList()
     }
-    
+
     fun checkout(orderType: Int, isGstEnabled: Boolean) {
+        if (!checkoutMutex.tryLock()) return
         val currentCart = _cart.value
-        if (currentCart.isEmpty()) return
-        
-        viewModelScope.launch {
-            val orderModeStr = if (orderType == 1) "Delivery" else "Restaurant"
-            
-            val billItems = currentCart.map {
-                val effectivePrice = if (orderType == 1 && it.menuItem.deliveryPrice != null) it.menuItem.deliveryPrice else it.menuItem.price
-                BillItem(
-                    billId = 0,
-                    menuItemId = it.menuItem.id,
-                    menuItemName = it.menuItem.name,
-                    menuItemCategory = it.menuItem.category,
-                    quantity = it.quantity,
-                    price = effectivePrice
-                )
-            }
-            
-            val subtotal = billItems.sumOf { it.price * it.quantity }
-            
-            val appliedRate = if (orderType == 1) {
-                gstPrefRepo.deliveryGstPercent.first()
-            } else {
-                gstPrefRepo.restaurantGstPercent.first()
-            }
-            
-            val isInclusive = if (orderType == 1) {
-                gstPrefRepo.deliveryGstInclusive.first()
-            } else {
-                gstPrefRepo.restaurantGstInclusive.first()
-            }
-            
-            val gst: Double
-            val totalAmount: Double
-            if (isInclusive) {
-                val taxableAmount = subtotal / (1 + appliedRate / 100.0)
-                val rawGst = subtotal - taxableAmount
-                val cgstRounded = Math.round(rawGst / 2.0).toDouble()
-                val sgstRounded = Math.round(rawGst / 2.0).toDouble()
-                gst = cgstRounded + sgstRounded
-                totalAmount = Math.round(subtotal.toDouble()).toDouble()
-            } else {
-                if (isGstEnabled) {
-                    val rawGst = subtotal * (appliedRate / 100.0)
-                    val cgstRounded = Math.round(rawGst / 2.0).toDouble()
-                    val sgstRounded = Math.round(rawGst / 2.0).toDouble()
-                    gst = cgstRounded + sgstRounded
-                } else {
-                    gst = 0.0
-                }
-                totalAmount = Math.round(subtotal + gst).toDouble()
-            }
-            
-            val totalItems = currentCart.sumOf { it.quantity }
-            
-            val bill = Bill(
-                timestamp = System.currentTimeMillis(),
-                totalAmount = totalAmount,
-                totalItems = totalItems,
-                orderMode = orderModeStr,
-                gstAmount = gst,
-                gstRatePercent = if (isInclusive || isGstEnabled) appliedRate else 0.0
-            )
-            
-            val billId = billDao.insertBill(bill)
-            
-            val itemsWithBillId = billItems.map { it.copy(billId = billId.toInt()) }
-            
-            billDao.insertBillItems(itemsWithBillId)
-            clearCart()
-            
-            // Auto Backup Check
-            try {
-                val prefs = getApplication<Application>().getSharedPreferences("auto_backup_prefs", android.content.Context.MODE_PRIVATE)
-                val enabled = prefs.getBoolean("auto_backup_enabled", false)
-                if (enabled) {
-                    var ordersCount = prefs.getInt("orders_since_backup", 0) + 1
-                    val lastBackup = prefs.getLong("last_backup_time", 0)
-                    val now = System.currentTimeMillis()
-                    if (ordersCount >= 50 || (now - lastBackup) > 24 * 60 * 60 * 1000L) {
-                        prefs.edit()
-                            .putInt("orders_since_backup", 0)
-                            .putLong("last_backup_time", now)
-                            .apply()
+        if (currentCart.isEmpty()) {
+            checkoutMutex.unlock()
+            return
+        }
+
+        _isCheckingOut.value = true
+        try {
+            viewModelScope.launch {
+                try {
+                    val orderModeStr = if (orderType == 1) "Delivery" else "Restaurant"
+
+                    val billItems = currentCart.map {
+                        val effectivePrice = if (orderType == 1 && it.menuItem.deliveryPrice != null) it.menuItem.deliveryPrice else it.menuItem.price
+                        BillItem(
+                            billId = 0,
+                            menuItemId = it.menuItem.id,
+                            menuItemName = it.menuItem.name,
+                            menuItemCategory = it.menuItem.category,
+                            quantity = it.quantity,
+                            price = effectivePrice
+                        )
+                    }
+
+                    val subtotal = billItems.sumOf { it.price * it.quantity }
+
+                    val appliedRate = if (orderType == 1) {
+                        gstPrefRepo.deliveryGstPercent.first()
                     } else {
-                        prefs.edit().putInt("orders_since_backup", ordersCount).apply()
+                        gstPrefRepo.restaurantGstPercent.first()
+                    }
+
+                    val isInclusive = if (orderType == 1) {
+                        gstPrefRepo.deliveryGstInclusive.first()
+                    } else {
+                        gstPrefRepo.restaurantGstInclusive.first()
+                    }
+
+                    val breakdown = GstCalculator.calculate(
+                        subtotal = subtotal,
+                        gstRatePercent = appliedRate,
+                        isGstEnabled = isGstEnabled,
+                        isInclusive = isInclusive
+                    )
+
+                    val totalItems = currentCart.sumOf { it.quantity }
+                    val now = System.currentTimeMillis()
+                    val invoicePlan = com.example.util.InvoiceNumberGenerator.prepareNextInvoiceNumber(
+                        repo = invoiceNumberPrefRepo,
+                        billDao = billDao,
+                        nowMs = now
+                    )
+
+                    val bill = Bill(
+                        timestamp = now,
+                        totalAmount = breakdown.grandTotal,
+                        totalItems = totalItems,
+                        orderMode = orderModeStr,
+                        gstAmount = breakdown.totalGst,
+                        gstRatePercent = breakdown.gstRatePercent,
+                        isGstInclusive = breakdown.isInclusive,
+                        invoiceNumber = invoicePlan.invoiceNumber
+                    )
+
+                    val billIdLong = billDao.insertBillWithItems(bill, billItems)
+                    invoiceNumberPrefRepo.commitIssuedNumber(
+                        resolvedConfig = invoicePlan.resolvedConfig,
+                        issuedSequence = invoicePlan.sequence,
+                        periodKey = invoicePlan.periodKey
+                    )
+                    val billId = billIdLong.toInt()
+                    val invNum = invoicePlan.invoiceNumber
+                    val itemsWithBillId = billItems.map { it.copy(billId = billId) }
+                    clearCart()
+
+                    val printerDao = database.printerDao()
+                    val defaultPrinter = printerDao.getEffectiveDefaultPrinterSync()
+
+                    if (defaultPrinter != null) {
+                        _printEvent.value = PrintEvent.Printing
+                        try {
+                            val prefRepo = com.example.data.PrinterPreferencesRepository(getApplication<Application>())
+                            val printCustomerCopy = prefRepo.printCustomerCopyFlow.first()
+                            val printKitchenCopy = prefRepo.printKitchenCopyFlow.first()
+                            val openDrawer = prefRepo.openDrawerFlow.first()
+
+                            val isBt = defaultPrinter.type.uppercase().contains("BLUETOOTH")
+                            var attemptedAny = false
+                            var allSucceeded = true
+                            var failureReason = ""
+
+                            if (openDrawer) {
+                                attemptedAny = true
+                                val ok = com.example.util.PrinterManager.openDrawer(getApplication<Application>(), defaultPrinter)
+                                if (!ok) {
+                                    allSucceeded = false
+                                    failureReason = "Failed to open cash drawer."
+                                }
+                            }
+
+                            if (printKitchenCopy) {
+                                if (attemptedAny && isBt) delay(400)
+                                attemptedAny = true
+                                val ok = com.example.util.PrinterManager.printKitchen(
+                                    getApplication<Application>(),
+                                    defaultPrinter,
+                                    bill.copy(id = billId),
+                                    itemsWithBillId
+                                )
+                                if (!ok) {
+                                    allSucceeded = false
+                                    if (failureReason.isEmpty()) failureReason = "Kitchen ticket print failed."
+                                }
+                            }
+
+                            if (printCustomerCopy) {
+                                if (attemptedAny && isBt) delay(400)
+                                attemptedAny = true
+                                val ok = com.example.util.PrinterManager.printReceipt(
+                                    getApplication<Application>(),
+                                    defaultPrinter,
+                                    bill.copy(id = billId),
+                                    itemsWithBillId,
+                                    prefRepo.resNameFlow.first(),
+                                    prefRepo.resAddressFlow.first(),
+                                    prefRepo.resPhoneFlow.first(),
+                                    prefRepo.resGstFlow.first(),
+                                    prefRepo.invoiceFooterFlow.first(),
+                                    prefRepo.thankYouMsgFlow.first(),
+                                    prefRepo.printDateFlow.first(),
+                                    prefRepo.printTimeFlow.first(),
+                                    prefRepo.printCashierFlow.first(),
+                                    prefRepo.printPaymentMethodFlow.first(),
+                                    prefRepo.printQrFlow.first(),
+                                    prefRepo.printOrderTypeFlow.first(),
+                                    prefRepo.printItemNotesFlow.first(),
+                                    prefRepo.printGstBreakdownFlow.first(),
+                                    prefRepo.printDiscountFlow.first(),
+                                    prefRepo.printCustomerNameFlow.first(),
+                                    prefRepo.printCustomerPhoneFlow.first(),
+                                    prefRepo.qrCodeContentFlow.first()
+                                )
+                                if (!ok) {
+                                    allSucceeded = false
+                                    failureReason = "Customer receipt print failed."
+                                }
+                            }
+
+                            if (!attemptedAny) {
+                                billDao.updatePrintStatus(billId, "SAVED")
+                                _printEvent.value = PrintEvent.Success(billId, "Bill Saved (Printing Disabled)", invNum)
+                            } else if (allSucceeded) {
+                                billDao.updatePrintStatus(billId, "PRINTED")
+                                _printEvent.value = PrintEvent.Success(billId, invoiceNumber = invNum)
+                            } else {
+                                billDao.updatePrintStatus(billId, "PRINT_FAILED")
+                                _printEvent.value = PrintEvent.Failed(
+                                    billId,
+                                    failureReason.ifBlank { "Printer did not respond. Check connection." },
+                                    invNum
+                                )
+                                com.example.util.AppNotificationManager.notifyPrinterFailure(
+                                    getApplication<Application>(),
+                                    "Receipt print failed for order #$invNum"
+                                )
+                            }
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                            billDao.updatePrintStatus(billId, "PRINT_FAILED")
+                            _printEvent.value = PrintEvent.Failed(
+                                billId,
+                                e.message ?: "Unexpected error while printing.",
+                                invNum
+                            )
+                            com.example.util.AppNotificationManager.notifyPrinterFailure(
+                                getApplication<Application>(),
+                                "Receipt print failed for order #$invNum"
+                            )
+                        }
+                    } else {
+                        billDao.updatePrintStatus(billId, "SAVED")
+                        _printEvent.value = PrintEvent.NoPrinter(billId, invNum)
+                    }
+                } finally {
+                    _isCheckingOut.value = false
+                    if (checkoutMutex.isLocked) {
+                        checkoutMutex.unlock()
                     }
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
-            
-
-            val printerDao = AppDatabase.getDatabase(getApplication<Application>()).printerDao()
-            val defaultPrinter = printerDao.getDefaultPrinterSync()
-
-            val prefRepo = com.example.data.PrinterPreferencesRepository(getApplication<Application>())
-            val printCustomerCopy = prefRepo.printCustomerCopyFlow.first()
-            val printKitchenCopy = prefRepo.printKitchenCopyFlow.first()
-            val openDrawer = prefRepo.openDrawerFlow.first()
-
-            if (defaultPrinter != null) {
-                // Do NOT pre-check PrinterStatusMonitor state here.
-                // The monitor uses hasPermission() for USB, which is false until the OS
-                // permission dialog is shown by an actual connection open — meaning it will
-                // always report CONNECTING/OFFLINE for USB before the first real print.
-                // The reprint path (HomeViewModel.printBill) calls PrinterManager directly
-                // with no status guard, which is why it works. We do the same here.
-                _printEvent.value = PrintEvent.Printing
-
-                var success = true
-                if (openDrawer) {
-                    com.example.util.PrinterManager.openDrawer(defaultPrinter)
-                }
-
-                if (printKitchenCopy) {
-                    com.example.util.PrinterManager.printKitchen(
-                        getApplication<Application>(),
-                        defaultPrinter,
-                        bill.copy(id = billId.toInt()),
-                        itemsWithBillId
-                    )
-                }
-
-                if (printCustomerCopy) {
-                    success = com.example.util.PrinterManager.printReceipt(
-                        getApplication<Application>(),
-                        defaultPrinter,
-                        bill.copy(id = billId.toInt()),
-                        itemsWithBillId,
-                        prefRepo.resNameFlow.first(),
-                        prefRepo.resAddressFlow.first(),
-                        prefRepo.resPhoneFlow.first(),
-                        prefRepo.resGstFlow.first(),
-                        prefRepo.invoiceFooterFlow.first(),
-                        prefRepo.thankYouMsgFlow.first(),
-                        prefRepo.printDateFlow.first(),
-                        prefRepo.printTimeFlow.first(),
-                        prefRepo.printCashierFlow.first(),
-                        prefRepo.printPaymentMethodFlow.first(),
-                        prefRepo.printQrFlow.first(),
-                        prefRepo.printOrderTypeFlow.first(),
-                        prefRepo.printItemNotesFlow.first(),
-                        prefRepo.printGstBreakdownFlow.first(),
-                        prefRepo.printDiscountFlow.first(),
-                        prefRepo.printCustomerNameFlow.first(),
-                        prefRepo.printCustomerPhoneFlow.first(),
-                        prefRepo.qrCodeContentFlow.first()
-                    )
-                }
-
-                billDao.updatePrintStatus(billId.toInt(), if (success) "PRINTED" else "PRINT_FAILED")
-
-                if (success) {
-                    _printEvent.value = PrintEvent.Success(billId.toInt())
-                } else {
-                    _printEvent.value = PrintEvent.Failed(billId.toInt())
-                    com.example.util.AppNotificationManager.notifyPrinterFailure(
-                        getApplication<Application>(),
-                        "Receipt print failed for order #${billId.toInt()}"
-                    )
-                }
-            } else {
-                billDao.updatePrintStatus(billId.toInt(), "SAVED")
-                _printEvent.value = PrintEvent.NoPrinter(billId.toInt())
+        } catch (t: Throwable) {
+            _isCheckingOut.value = false
+            if (checkoutMutex.isLocked) {
+                checkoutMutex.unlock()
             }
-
+            throw t
         }
     }
-    
+
     fun saveMenuItem(item: MenuItem) {
         viewModelScope.launch {
             repository.saveMenuItem(item)
             _cart.update { currentCart ->
-                currentCart.map {
-                    if (it.menuItem.id == item.id) it.copy(menuItem = item) else it
+                if (!item.isActive) {
+                    currentCart.filter { it.menuItem.id != item.id }
+                } else {
+                    currentCart.map {
+                        if (it.menuItem.id == item.id) it.copy(menuItem = item) else it
+                    }
                 }
             }
         }
     }
 
-        fun deleteMenuItem(id: Int, imageUrl: String) {
+    fun deleteMenuItem(id: Int, imageUrl: String) {
         viewModelScope.launch {
             repository.deleteItem(id)
             if (imageUrl.startsWith("file://")) {
@@ -345,7 +375,6 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    
     val isImportingPdf = MutableStateFlow(false)
     val importError = MutableStateFlow<String?>(null)
     fun clearImportError() {
@@ -368,7 +397,7 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
             }
         }
     }
-    
+
     fun importFromImages(context: android.content.Context, uris: List<android.net.Uri>) {
         viewModelScope.launch {
             isImportingPdf.value = true
@@ -388,7 +417,7 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     fun clearPdfParsedItems() {
         pdfParsedItems.value = emptyList()
     }
-    
+
     fun updateParsedItem(index: Int, newItem: MenuItem) {
         val current = pdfParsedItems.value.toMutableList()
         if (index in current.indices) {
@@ -400,6 +429,11 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     fun updateMenuAvailability(id: Int, isActive: Boolean) {
         viewModelScope.launch {
             repository.updateAvailability(id, isActive)
+            if (!isActive) {
+                _cart.update { currentCart ->
+                    currentCart.filter { it.menuItem.id != id }
+                }
+            }
         }
     }
 }

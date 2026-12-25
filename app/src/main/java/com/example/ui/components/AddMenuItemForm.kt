@@ -10,8 +10,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -49,31 +51,63 @@ fun AddMenuItemForm(
     var showCategoryDropdown by remember { mutableStateOf(false) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        uri?.let {
-            try {
-                val inputStream = context.contentResolver.openInputStream(it)
-                if (inputStream != null) {
-                    val file = java.io.File(context.filesDir, "menu_item_${java.util.UUID.randomUUID()}.jpg")
-                    val outputStream = java.io.FileOutputStream(file)
-                    inputStream.copyTo(outputStream)
-                    inputStream.close()
-                    outputStream.close()
-                    imageUri = Uri.fromFile(file).toString()
+        uri?.let { pickedUri ->
+            scope.launch {
+                val resultUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val maxBytes = 5L * 1024L * 1024L
+                        val inputStream = context.contentResolver.openInputStream(pickedUri) ?: return@withContext null
+                        val file = java.io.File(context.filesDir, "menu_item_${java.util.UUID.randomUUID()}.jpg")
+                        var totalBytes = 0L
+                        var exceeded = false
+                        inputStream.use { input ->
+                            java.io.FileOutputStream(file).use { output ->
+                                val buffer = ByteArray(8192)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    totalBytes += read
+                                    if (totalBytes > maxBytes) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    output.write(buffer, 0, read)
+                                }
+                            }
+                        }
+                        if (exceeded || totalBytes == 0L) {
+                            file.delete()
+                            if (exceeded) "TOO_LARGE" else null
+                        } else {
+                            imageUri?.takeIf { it.startsWith("file://") && it != initialItem?.imageUrl }?.let { oldUri ->
+                                Uri.parse(oldUri).path?.let { oldPath -> java.io.File(oldPath).delete() }
+                            }
+                            Uri.fromFile(file).toString()
+                        }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        null
+                    }
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
+                when (resultUri) {
+                    null -> android.widget.Toast.makeText(context, "Could not load selected image.", android.widget.Toast.LENGTH_SHORT).show()
+                    "TOO_LARGE" -> android.widget.Toast.makeText(context, "Image must be 5MB or smaller.", android.widget.Toast.LENGTH_LONG).show()
+                    else -> imageUri = resultUri
+                }
             }
         }
     }
 
-    val isValid = name.isNotBlank() && price.toDoubleOrNull()?.let { it >= 0 } == true && category.isNotBlank()
-    
+    val isDeliveryValid = deliveryPrice.isEmpty() || deliveryPrice.toDoubleOrNull()?.let { it >= 0 } == true
+    val isValid = name.isNotBlank() && price.toDoubleOrNull()?.let { it >= 0 } == true && isDeliveryValid && category.isNotBlank()
+
     val hasUnsavedChanges = name != (initialItem?.name ?: "") ||
-        price != (initialItem?.price?.let { if (it == 0.0) "" else it.toString() } ?: "") ||
+        price != (initialItem?.price?.toString() ?: "") ||
         deliveryPrice != (initialItem?.deliveryPrice?.toString() ?: "") ||
         description != (initialItem?.description ?: "") ||
         category != (initialItem?.category ?: "") ||
@@ -88,6 +122,7 @@ fun AddMenuItemForm(
         modifier = Modifier
             .fillMaxSize()
             .background(AppTheme.colors.background)
+            .imePadding()
     ) {
         // Header
         Row(
@@ -254,7 +289,9 @@ fun AddMenuItemForm(
                 Box {
                     PremiumTextField(
                         value = category,
-                        onValueChange = {}, // Read only
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = false,
                         placeholder = "Select category",
                         icon = Icons.Rounded.Assignment,
                         label = "Category",
@@ -349,13 +386,18 @@ fun AddMenuItemForm(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .padding(AppTheme.spacing.lg)
                     .clip(AppTheme.radius.xl)
                     .background(AppTheme.colors.surface)
                     .border(1.dp, AppTheme.colors.borderLight, AppTheme.radius.xl)
                     .padding(AppTheme.spacing.xl)
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = "New Category",
                         style = AppTheme.typography.titleLarge,
@@ -383,8 +425,11 @@ fun AddMenuItemForm(
                     PrimaryButton(
                         text = "Add",
                         onClick = {
-                            if (newCategoryName.isNotBlank()) {
-                                category = newCategoryName.trim()
+                            val trimmed = newCategoryName.trim()
+                            if (trimmed.equals("All", ignoreCase = true) || trimmed.equals("All Items", ignoreCase = true)) {
+                                android.widget.Toast.makeText(context, "Category name cannot be \"$trimmed\".", android.widget.Toast.LENGTH_SHORT).show()
+                            } else if (trimmed.isNotEmpty()) {
+                                category = trimmed
                                 showNewCategoryDialog = false
                             }
                         }

@@ -5,6 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.rounded.PrintDisabled
@@ -156,8 +160,6 @@ fun PrinterSettingsScreen(
                     PrinterCard(
                         printer = printer,
                         printerStatus = printerStatus,
-                        onConnect = { viewModel.connectPrinter(printer) },
-                        onDisconnect = { viewModel.disconnectPrinter(printer) },
                         onRename = { /* Handle rename */ },
                         onTestPrint = { viewModel.testPrint(context, printer) },
                         onSetDefault = { viewModel.setDefaultPrinter(printer) },
@@ -265,6 +267,8 @@ fun AddPrinterDialog(
 
     LaunchedEffect(type, step) {
         if (step == 2) {
+            discoveryHelper.stopNetworkDiscovery()
+            discoveryHelper.stopBluetoothDiscovery()
             discoveryHelper.clear()
             when (type) {
                 "WIFI" -> discoveryHelper.startNetworkDiscovery()
@@ -285,17 +289,16 @@ fun AddPrinterDialog(
             } else {
                 step = 3
             }
+        } else if (step != 3) {
+            discoveryHelper.stopNetworkDiscovery()
+            discoveryHelper.stopBluetoothDiscovery()
         }
     }
-    
-    DisposableEffect(type, step) {
+
+    DisposableEffect(Unit) {
         onDispose {
-            if (step != 2 && step != 3) {
-                when (type) {
-                    "WIFI" -> discoveryHelper.stopNetworkDiscovery()
-                    "BLUETOOTH" -> discoveryHelper.stopBluetoothDiscovery()
-                }
-            }
+            discoveryHelper.stopNetworkDiscovery()
+            discoveryHelper.stopBluetoothDiscovery()
         }
     }
 
@@ -312,12 +315,20 @@ fun AddPrinterDialog(
         }
         list
     }
-    
+
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        step = 2
+    ) { results ->
+        val allGranted = results.values.all { it }
+        if (allGranted) {
+            step = 2
+        } else {
+            Toast.makeText(context, "Bluetooth permission is required to scan for printers.", Toast.LENGTH_LONG).show()
+            step = 1
+        }
     }
+
+    val maxDialogHeight = LocalConfiguration.current.screenHeightDp.dp * 0.85f
 
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismissRequest,
@@ -326,6 +337,8 @@ fun AddPrinterDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
+                .imePadding()
                 .padding(AppTheme.spacing.lg)
                 .clip(AppTheme.radius.xl)
                 .background(AppTheme.colors.surface)
@@ -334,7 +347,11 @@ fun AddPrinterDialog(
         ) {
             when (step) {
                 1 -> {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("Printer Type", style = AppTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.xs))
                         Text("Select connection method", style = AppTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
@@ -493,7 +510,11 @@ fun AddPrinterDialog(
                     }
                 }
                 4 -> {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Text("Save Printer", style = AppTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
                         Spacer(modifier = Modifier.height(AppTheme.spacing.xl))
                         
@@ -518,7 +539,15 @@ fun AddPrinterDialog(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF4CAF50), modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Connection verified", style = AppTheme.typography.labelMedium, color = Color(0xFF4CAF50))
+                                    Text(
+                                        text = when {
+                                            type == "USB" -> "USB Device Selected"
+                                            extraInfo.startsWith("Paired") -> "Paired • Ready"
+                                            else -> "Printer Selected"
+                                        },
+                                        style = AppTheme.typography.labelMedium,
+                                        color = Color(0xFF4CAF50)
+                                    )
                                 }
                             }
                         }
@@ -665,8 +694,6 @@ fun AddPrinterDialog(
 fun PrinterCard(
     printer: SavedPrinter,
     printerStatus: com.example.util.PrinterStatus?,
-    onConnect: () -> Unit,
-    onDisconnect: () -> Unit,
     onRename: () -> Unit,
     onTestPrint: () -> Unit,
     onSetDefault: () -> Unit,
@@ -788,6 +815,8 @@ fun PrinterCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(24.dp)
             ) {
                 Text(

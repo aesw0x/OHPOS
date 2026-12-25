@@ -60,20 +60,27 @@ fun HomeScreen(
     val totalSales by viewModel.totalSalesToday.collectAsState()
     val recentOrders by viewModel.recentOrders.collectAsState()
     val topItems by viewModel.topItems.collectAsState()
+    val lastClosure by viewModel.lastClosureState.collectAsState()
+    val billingViewModel: BillingViewModel = viewModel()
+    val allMenuItems by billingViewModel.allMenuItems.collectAsState()
 
     var currentlyOpenCardId by remember { mutableStateOf<Any?>(null) }
     var showToast by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf("") }
     var showTransactionHistory by remember { mutableStateOf(false) }
 
-    androidx.activity.compose.BackHandler(enabled = showTransactionHistory) {
+    androidx.activity.compose.BackHandler(enabled = showTransactionHistory && selectedTab == NavItem.Home) {
         showTransactionHistory = false
     }
     
     var selectedInvoiceId by remember { mutableStateOf<Int?>(null) }
+    var editingBill by remember { mutableStateOf<com.example.data.BillWithItems?>(null) }
     
     var selectedInvoiceRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    val selectedInvoice = recentOrders.find { it.bill.id == selectedInvoiceId } 
+    val selectedInvoice = recentOrders.find { it.bill.id == selectedInvoiceId }
+    val isSelectedInvoiceEditable = selectedInvoice?.let {
+        com.example.util.BillEditManager.isBillEditable(it.bill, lastClosure)
+    } ?: false
     if (showTransactionHistory) {
         val reportsViewModel: ReportsViewModel = viewModel()
         TransactionHistoryScreen(
@@ -129,13 +136,27 @@ fun HomeScreen(
     val spacerMedium = screenHeight * 0.02f
     val spacerLarge = screenHeight * 0.03f
 
-    InvoicePreviewOverlay(
-        isVisible = selectedInvoiceId != null,
-        billWithItems = selectedInvoice,
-        sourceRect = selectedInvoiceRect,
-        onDismissRequest = { selectedInvoiceId = null },
-        
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        InvoicePreviewOverlay(
+            isVisible = selectedInvoiceId != null,
+            billWithItems = selectedInvoice,
+            sourceRect = selectedInvoiceRect,
+            onDismissRequest = { selectedInvoiceId = null },
+            isEditable = isSelectedInvoiceEditable,
+            onEditBill = {
+                val target = selectedInvoice
+                selectedInvoiceId = null
+                if (target != null) editingBill = target
+            },
+            onCancelBill = {
+                val targetId = selectedInvoice?.bill?.id ?: return@InvoicePreviewOverlay
+                selectedInvoiceId = null
+                viewModel.cancelBill(context, targetId) { _, msg ->
+                    toastMessage = msg
+                    showToast = true
+                }
+            }
+        ) {
         AppScaffold(
             topBar = {
             Box(
@@ -241,6 +262,7 @@ fun HomeScreen(
             } else {
                 items(count = recentOrders.size, key = { index -> recentOrders[index].bill.id }) { index ->
                     val billWithItems = recentOrders[index]
+                    val canEditBill = com.example.util.BillEditManager.isBillEditable(billWithItems.bill, lastClosure)
                     RecentOrderItem(
                         billWithItems = billWithItems,
                         selectedInvoiceId = selectedInvoiceId,
@@ -250,10 +272,9 @@ fun HomeScreen(
                         },
                         currentlyOpenCardId = currentlyOpenCardId,
                         onCardOpen = { currentlyOpenCardId = it },
-                        onDelete = {
-                            viewModel.requestDeletion(billWithItems.bill.id)
-                            toastMessage = "Deletion requested"
-                            showToast = true
+                        isEditable = canEditBill,
+                        onEdit = {
+                            editingBill = billWithItems
                         },
                         onPrint = {
                             viewModel.printBill(context, billWithItems)
@@ -282,7 +303,7 @@ fun HomeScreen(
                     val item = topItems[index]
                     AppListItem(
                         title = item.name,
-                        subtitle = "${item.totalQuantity} Orders",
+                        subtitle = "${item.totalQuantity} Sold",
                         trailingText = CurrencyFormatter.format(item.totalRevenue),
                         icon = Icons.Rounded.Cookie
                     )
@@ -310,6 +331,47 @@ fun HomeScreen(
         }
     }
     }
+
+        com.example.ui.components.EditBillOverlay(
+            billWithItems = editingBill,
+            menuItems = allMenuItems,
+            onDismissRequest = { editingBill = null },
+            onSaveChanges = { updatedItems, reprintCustomer, printAddOnKot ->
+                val target = editingBill ?: return@EditBillOverlay
+                viewModel.updateBill(
+                    context = context,
+                    original = target,
+                    updatedItems = updatedItems,
+                    reprintCustomerCopy = reprintCustomer,
+                    printAddOnKot = printAddOnKot
+                ) { _, msg ->
+                    editingBill = null
+                    toastMessage = msg
+                    showToast = true
+                }
+            }
+        )
+    }
+}
+
+private val orderTimeFormatter = object : ThreadLocal<Pair<Locale, SimpleDateFormat>>() {
+    override fun initialValue(): Pair<Locale, SimpleDateFormat> {
+        val locale = Locale.getDefault()
+        return locale to SimpleDateFormat("MMM d, h:mm a", locale)
+    }
+}
+
+private fun formatOrderTimestamp(timestampMs: Long): String {
+    val currentLocale = Locale.getDefault()
+    val cached = orderTimeFormatter.get()
+    val formatter = if (cached != null && cached.first == currentLocale) {
+        cached.second
+    } else {
+        val created = SimpleDateFormat("MMM d, h:mm a", currentLocale)
+        orderTimeFormatter.set(currentLocale to created)
+        created
+    }
+    return formatter.format(Date(timestampMs))
 }
 
 @Composable
@@ -320,19 +382,48 @@ fun RecentOrderItem(
     showBadge: Boolean = false,
     currentlyOpenCardId: Any? = null,
     onCardOpen: (Any) -> Unit = {},
-    onDelete: (() -> Unit)? = null,
+    isEditable: Boolean = false,
+    onEdit: (() -> Unit)? = null,
+    onPrint: (() -> Unit)? = null
+) {
+    RecentOrderItem(
+        bill = billWithItems.bill,
+        selectedInvoiceId = selectedInvoiceId,
+        onClick = onClick,
+        showBadge = showBadge,
+        currentlyOpenCardId = currentlyOpenCardId,
+        onCardOpen = onCardOpen,
+        isEditable = isEditable,
+        onEdit = onEdit,
+        onPrint = onPrint
+    )
+}
+
+@Composable
+fun RecentOrderItem(
+    bill: com.example.data.Bill,
+    selectedInvoiceId: Int? = null,
+    onClick: (androidx.compose.ui.geometry.Rect) -> Unit = {},
+    showBadge: Boolean = false,
+    currentlyOpenCardId: Any? = null,
+    onCardOpen: (Any) -> Unit = {},
+    isEditable: Boolean = false,
+    onEdit: (() -> Unit)? = null,
     onPrint: (() -> Unit)? = null
 ) {
     var itemRect by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    val isSelected = billWithItems.bill.id == selectedInvoiceId
-    val isPendingDeletion = billWithItems.bill.state == "PENDING_DELETION"
+    val isSelected = bill.id == selectedInvoiceId
+    val isCancelled = bill.state == "CANCELLED" || bill.state == "PENDING_DELETION"
+    val formattedTime = androidx.compose.runtime.remember(bill.timestamp) {
+        formatOrderTimestamp(bill.timestamp)
+    }
 
     com.example.ui.components.SwipeActionCard(
-        cardId = billWithItems.bill.id,
+        cardId = bill.id,
         currentlyOpenCardId = currentlyOpenCardId,
         onCardOpen = onCardOpen,
-        isSwipeEnabled = !isPendingDeletion && (onDelete != null || onPrint != null),
-        onDelete = onDelete,
+        isSwipeEnabled = !isCancelled && ((isEditable && onEdit != null) || onPrint != null),
+        onEdit = if (isEditable) onEdit else null,
         onPrint = onPrint
     ) {
         androidx.compose.foundation.layout.Box(
@@ -340,20 +431,17 @@ fun RecentOrderItem(
                 .onGloballyPositioned { itemRect = it.boundsInWindow() }
                 .graphicsLayer { alpha = if (isSelected) 0f else 1f }
         ) {
-            val date = java.util.Date(billWithItems.bill.timestamp)
-            val formatter = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault())
-            
             com.example.ui.components.AppListItem(
-                title = "Order #${billWithItems.bill.id}",
-                subtitle = formatter.format(date),
-                trailingText = com.example.util.CurrencyFormatter.formatNoDecimals(billWithItems.bill.totalAmount),
-                icon = if (billWithItems.bill.orderMode == "Delivery") androidx.compose.material.icons.Icons.Rounded.ShoppingBag else androidx.compose.material.icons.Icons.Rounded.RestaurantMenu,
-                statusText = if (showBadge) billWithItems.bill.orderMode else null,
+                title = "Order #${bill.displayInvoiceNumber()}",
+                subtitle = formattedTime,
+                trailingText = com.example.util.CurrencyFormatter.formatNoDecimals(bill.totalAmount),
+                icon = if (bill.orderMode == "Delivery") androidx.compose.material.icons.Icons.Rounded.ShoppingBag else androidx.compose.material.icons.Icons.Rounded.RestaurantMenu,
+                statusText = if (showBadge) bill.orderMode else null,
                 statusColor = if (showBadge) {
-                    if (billWithItems.bill.orderMode == "Delivery") com.example.ui.theme.AppTheme.colors.textPrimary else com.example.ui.theme.AppTheme.colors.accent
+                    if (bill.orderMode == "Delivery") com.example.ui.theme.AppTheme.colors.textPrimary else com.example.ui.theme.AppTheme.colors.accent
                 } else com.example.ui.theme.AppTheme.colors.textSecondary,
                 onClick = { itemRect?.let { onClick(it) } },
-                isPendingDeletion = isPendingDeletion
+                isCancelled = isCancelled
             )
         }
     }
